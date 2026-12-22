@@ -26,7 +26,7 @@ def test_approval_records_who_what_and_when(store, crm, item):
     entry = store.log()[0]
     assert (entry.action, entry.actor) == ("approved", "Ana Ruiz")
     assert entry.at and entry.account_id == row.proposal.account_id
-    assert entry.proposal.before["billing_zip"] == "45626" and entry.proposal.changes == {"billing_zip": "45662"}
+    assert entry.proposal.before["billing_zip"] == "45626" and entry.proposal.changes["billing_zip"] == "45662"
 
 
 def test_rejection_records_the_reason(store, item):

@@ -127,6 +127,12 @@ def _add_note(account: dict, text: str) -> str:
     return f"{account['note']}\n{text}" if account["note"] else text
 
 
+def _correction_note(account: dict, changes: dict) -> str:
+    old = {**account, "parent_id": _parent_label(account) if account["parent_name"] else ""}
+    was = [f"{k.removeprefix('billing_').removesuffix('_id')} {old[k] or 'blank'}" for k in changes]
+    return _add_note(account, f"Corrected to match the Bellhaven website. Before: {'; '.join(was)}.")
+
+
 class _Matcher:
     def __init__(self, accounts: list[dict], contacts: list[dict]):
         parents = [a for a in accounts if a["name"] == BELLHAVEN]
@@ -287,7 +293,7 @@ class _Matcher:
             reason=" ".join(reasons),
             evidence=evidence,
             account_id=account["account_id"],
-            changes=changes,
+            changes={**changes, "note": _correction_note(account, changes)},
             before=account,
             confidence=confidence,
         )

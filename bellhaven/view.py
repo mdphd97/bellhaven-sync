@@ -45,7 +45,7 @@ def town(proposal: Proposal) -> str:
 def gist(proposal: Proposal) -> str:
     """A few words that tell similar items apart in the list."""
     if proposal.kind == "update":
-        return ", ".join(FIELD_LABELS[k] for k in proposal.changes)
+        return ", ".join(FIELD_LABELS[k] for k in proposal.changes if k != "note")
     if proposal.kind == "duplicate":
         return proposal.before["parent_name"].replace(" (Parent Account)", "") or "No parent"
     return ""

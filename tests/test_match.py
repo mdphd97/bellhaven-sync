@@ -29,6 +29,10 @@ def for_account(proposals, account_id):
     return [p for p in proposals if p.account_id == account_id]
 
 
+def fixes(proposal):
+    return {k: v for k, v in proposal.changes.items() if k != "note"}
+
+
 @pytest.mark.parametrize("a,b", [
     ("4850 NW Sylvania Ave", "4850 Northwest Sylvania Avenue"),
     ("3313 Wilmington Pk", "3313 Wilmington Pike"),
@@ -65,7 +69,7 @@ def test_sop_needs_both_revenue_and_unpaid_ar(revenue, ar, expected):
 
 def test_reparents_directly_when_nothing_is_unpaid(run, find):
     [p] = for_account(run()[0], find("Bellhaven Crossings of Lima")["account_id"])
-    assert (p.kind, p.changes) == ("update", {"parent_id": BELLHAVEN})
+    assert (p.kind, fixes(p)) == ("update", {"parent_id": BELLHAVEN})
 
 
 def test_sop_account_is_preserved_and_a_new_one_created(run, find):
@@ -95,12 +99,12 @@ def test_new_account_mentions_its_lookalike(run):
 
 def test_rename_and_reparent_are_one_proposal(run, find):
     [p] = for_account(run()[0], find("Cedar Trail of Zanesville")["account_id"])
-    assert p.changes == {"parent_id": BELLHAVEN, "name": "Bellhaven of Zanesville"}
+    assert fixes(p) == {"parent_id": BELLHAVEN, "name": "Bellhaven of Zanesville"}
 
 
 def test_zip_typo(run, find):
     [p] = for_account(run()[0], find("Bellhaven of Portsmouth")["account_id"])
-    assert p.changes == {"billing_zip": "45662"}
+    assert fixes(p) == {"billing_zip": "45662"}
 
 
 def test_po_box_is_matched_but_not_overwritten(run, find):
@@ -113,7 +117,7 @@ def test_po_box_is_matched_but_not_overwritten(run, find):
 def test_wrong_street_that_is_not_a_po_box_is_corrected(run, find):
     find("Bellhaven of Ashtabula")["billing_street"] = "99 Old Rd"
     [p] = for_account(run()[0], find("Bellhaven of Ashtabula")["account_id"])
-    assert p.changes == {"billing_street": "3156 W Prospect Rd"}
+    assert fixes(p) == {"billing_street": "3156 W Prospect Rd"}
 
 
 def test_owosso_keeps_the_copy_whose_phone_and_administrator_match(run):
@@ -127,7 +131,7 @@ def test_kettering_survivor_is_flagged_low_confidence(run, find):
     keep = find("Kettering Nursing & Rehabilitation")["account_id"]
     [survivor] = for_account(proposals, keep)
     losers = [p for p in proposals if p.changes.get("duplicate_of_account") == keep]
-    assert survivor.changes == {"parent_id": BELLHAVEN, "name": "Bellhaven of Kettering"}
+    assert fixes(survivor) == {"parent_id": BELLHAVEN, "name": "Bellhaven of Kettering"}
     assert len(losers) == 2
     assert {p.confidence for p in [survivor, *losers]} == {"low"}
 
@@ -239,7 +243,7 @@ def test_keeps_the_active_copy_even_if_the_inactive_one_has_revenue(run, account
 def test_listed_facility_whose_account_is_not_active_is_reactivated(run, find, status):
     find("Bellhaven of Saline")["status"] = status
     [p] = for_account(run()[0], find("Bellhaven of Saline")["account_id"])
-    assert (p.kind, p.changes) == ("update", {"status": "Active"})
+    assert (p.kind, fixes(p)) == ("update", {"status": "Active"})
     assert p.title.startswith("Reactivate")
 
 
@@ -287,3 +291,34 @@ def test_first_recognised_care_offering_is_used(run, locations):
     batavia = next(loc for loc in locations if loc.city == "Batavia")
     [p] = [p for p in run(locs=[replace(batavia, care=("Hospice", "Assisted Living"))])[0] if p.kind == "create"]
     assert p.create["care_type"] == "Assisted Living" and "Hospice" in p.create["note"]
+
+
+def test_a_correction_leaves_a_note_with_the_old_values(run, find):
+    [p] = for_account(run()[0], find("Cedar Trail of Zanesville")["account_id"])
+    owner = find("Cedar Trail of Zanesville")["parent_name"].replace(" (Parent Account)", "")
+    assert p.changes["note"] == (
+        f"Corrected to match the Bellhaven website. Before: parent {owner}; name Cedar Trail of Zanesville."
+    )
+
+
+def test_a_note_says_when_the_old_value_was_blank(run, find):
+    [p] = for_account(run()[0], find("Bellhaven Meadows of Findlay")["account_id"])
+    assert "Before: parent blank" in p.changes["note"]
+
+
+def test_a_correction_keeps_the_existing_note(run, find):
+    find("Bellhaven of Portsmouth")["note"] = "Call before visiting"
+    [p] = for_account(run()[0], find("Bellhaven of Portsmouth")["account_id"])
+    assert p.changes["note"].splitlines() == [
+        "Call before visiting", f"Corrected to match the Bellhaven website. Before: zip {p.before['billing_zip']}."
+    ]
+
+
+def test_accounts_the_sop_protects_get_no_note(run):
+    protected = [p for p in run()[0] if p.kind.startswith("chow")]
+    assert len(protected) == 3 and all("note" not in p.changes for p in protected)
+
+
+def test_adding_the_note_does_not_reopen_past_decisions(run):
+    for p in run()[0]:
+        assert replace(p, changes=fixes(p)).fingerprint == p.fingerprint

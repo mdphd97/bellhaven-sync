@@ -34,7 +34,8 @@ def changed_fields(before, after):
 def test_update_sends_only_the_changed_fields(store, crm, item):
     row = item("Portsmouth")
     approve(store, crm, row.id, "Sam")
-    assert crm.writes == [("update", row.proposal.account_id, {"billing_zip": "45662"})]
+    note = "Corrected to match the Bellhaven website. Before: zip 45626."
+    assert crm.writes == [("update", row.proposal.account_id, {"billing_zip": "45662", "note": note})]
     assert store.get(row.id).status == "approved"
 
 

@@ -68,7 +68,8 @@ def _apply(crm: CRM, proposal: Proposal) -> tuple[str, str]:
         return f"Created {account['account_id']} and linked the old account to it", account["account_id"]
 
     current = crm.get(proposal.account_id)
-    if not _differences(current, proposal.changes):
+    # Without the note, because a person who made the same fix by hand would not have written it.
+    if not _differences(current, {k: v for k, v in proposal.changes.items() if k != "note"}):
         return "The CRM already had this change", proposal.account_id
     _check_unchanged(current, proposal.before)
     if "parent_id" in proposal.changes and needs_chow(current):

@@ -5,6 +5,7 @@ from urllib.parse import unquote
 import pytest
 from fastapi.testclient import TestClient
 
+from bellhaven import view
 from bellhaven.app import create_app
 from bellhaven.run import run
 from bellhaven.store import Store
@@ -557,3 +558,7 @@ def test_the_truth_is_on_the_left_and_the_crm_with_its_changes_on_the_right(web,
         cells = re.findall(r"<td.*?</td>", row, re.DOTALL)
         assert len(cells) == len(expected) - 1
         assert not any("<ins>" in cell for cell in cells[:-2])
+
+
+def test_the_list_names_the_fields_being_corrected_but_not_the_note(item):
+    assert view.gist(item("Portsmouth").proposal) == "Zip"
