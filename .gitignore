@@ -1,0 +1,9 @@
+.env
+*.db
+*.db-*
+*.log
+*.lock.run
+.venv/
+__pycache__/
+.pytest_cache/
+.superpowers/
