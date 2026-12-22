@@ -7,5 +7,6 @@
 - `Proposal.fingerprint` decides whether something was already decided. Changing it re-opens every past decision.
 - Every decision goes through `Store.finish` or `Store.reopen`, which write the log in the same transaction. The log table refuses edits and deletes.
 - Approve all must never include low-confidence items. The server checks this, not only the page.
+- Comparisons always put the truth (the website, or the account being kept) on the left and the CRM with its changes on the right.
 - On the pages, red strikes out the old value, blue writes in the new one, and yellow means "look again". Keep those meanings.
 - The token lives in `.env`. Never print, log or commit it. The CRM browser's address contains it.

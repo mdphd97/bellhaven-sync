@@ -130,19 +130,19 @@
     <div class="scroll" tabindex="0" role="region" aria-label="Account record">
     <table class="sheet">
       <caption>{{ "Old account" if p.kind in ("chow_create", "chow_link") else "Account in the CRM" }}</caption>
-      <thead><tr><th scope="col"><span class="hidden">Field</span></th><th scope="col">{{ "This account" if has_kept else "CRM" }}</th>{% if has_kept %}<th scope="col">Kept account</th>{% endif %}<th scope="col">{{ p.against }}</th><th scope="col"><span class="hidden">Result</span></th></tr></thead>
+      <thead><tr><th scope="col"><span class="hidden">Field</span></th><th scope="col">{{ p.against }}</th>{% if has_kept %}<th scope="col">Kept account</th>{% endif %}<th scope="col">{{ "This account" if has_kept else "CRM" }}</th><th scope="col"><span class="hidden">Result</span></th></tr></thead>
       <tbody>
         {% for r in rows %}
         <tr class="{{ 'edited' if r.after }}">
           <th scope="row">{{ r.field }}</th>
-          <td>{{ correction(r.now, r.after, r.is_account) }}</td>
-          {% if has_kept %}<td>{{ r.kept }}</td>{% endif %}
           <td>{{ r.other }}</td>
+          {% if has_kept %}<td>{{ r.kept }}</td>{% endif %}
+          <td class="crm">{{ correction(r.now, r.after, r.is_account) }}</td>
           <td class="verdict">{{ r.verdict }}</td>
         </tr>
         {% endfor %}
         {% if p.kind == "chow_create" %}
-        <tr class="edited"><th scope="row">Current account</th><td><ins>the new account's id</ins></td><td></td><td class="verdict">Added</td></tr>
+        <tr class="edited"><th scope="row">Current account</th><td></td><td class="crm"><ins>the new account's id</ins></td><td class="verdict">Added</td></tr>
         {% endif %}
       </tbody>
     </table>

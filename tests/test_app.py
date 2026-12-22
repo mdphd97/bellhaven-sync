@@ -540,3 +540,20 @@ def test_only_one_review_page_can_run_per_database(tmp_path):
         only_instance(tmp_path / "x.db")
     first.close()
     only_instance(tmp_path / "x.db").close()
+
+
+@pytest.mark.parametrize("name,expected", [
+    ("Portsmouth", ["Field", "Website", "CRM", "Result"]),
+    ("Tiffin", ["Field", "Website", "CRM", "Result"]),
+    ("Coldwater", ["Field", "Website", "CRM", "Result"]),
+    ("Kettering Care Centre", ["Field", "Website", "Kept account", "This account", "Result"]),
+    ("Sandusky", ["Field", "Millstone Care of Sandusky", "CRM", "Result"]),
+])  # fmt: skip
+def test_the_truth_is_on_the_left_and_the_crm_with_its_changes_on_the_right(web, store, item, name, expected):
+    page = detail(web, item(name).id)
+    table = re.search(r'<table class="sheet">.*?</table>', page, re.DOTALL)[0]
+    assert [text(h).strip() for h in re.findall(r'<th scope="col">(.*?)</th>', table)] == expected
+    for row in re.findall(r"<tr class=.*?</tr>", table, re.DOTALL):
+        cells = re.findall(r"<td.*?</td>", row, re.DOTALL)
+        assert len(cells) == len(expected) - 1
+        assert not any("<ins>" in cell for cell in cells[:-2])
