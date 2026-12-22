@@ -22,7 +22,7 @@ Reads the site and the CRM and adds proposals. It is safe to repeat: decided ite
 uv run python -m bellhaven.app
 ```
 
-Opens the review page at http://127.0.0.1:8000.
+Opens the review page at http://127.0.0.1:8000. Each tab also has "Approve all", which asks for confirmation, covers only the proposals on screen, and stops at the first failure.
 
 ```bash
 uv run pytest

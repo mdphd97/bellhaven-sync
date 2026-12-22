@@ -87,7 +87,15 @@ def create_app(store: Store, crm: CRM, crm_browser_url: str) -> FastAPI:
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 
     @app.get("/", response_class=HTMLResponse)
-    def queue(request: Request, status: Status = "pending", kind: Kind = "", done: int | None = None, again: bool = False):
+    def queue(
+        request: Request,
+        status: Status = "pending",
+        kind: Kind = "",
+        done: int | None = None,
+        again: bool = False,
+        approved: int | None = None,
+        left: int = 0,
+    ):
         everything = store.list()
         in_status = [r for r in everything if r.status == status]
         return templates.TemplateResponse(request, "index.html", {
@@ -102,6 +110,8 @@ def create_app(store: Store, crm: CRM, crm_browser_url: str) -> FastAPI:
             "status_labels": STATUS_LABELS,
             "done": store.get(done) if done else None,
             "again": again,
+            "approved": approved,
+            "left": left,
             "change_rows": change_rows,
         })  # fmt: skip
 
@@ -117,6 +127,27 @@ def create_app(store: Store, crm: CRM, crm_browser_url: str) -> FastAPI:
             # approve() has already recorded the failure, so show it in the queue instead of an error page.
             log.exception("Proposal %d failed", proposal_id)
         query = {"status": status, "kind": kind, "done": proposal_id} | ({"again": 1} if again else {})
+        return RedirectResponse(f"/?{urlencode(query)}", 303)
+
+    @app.post("/proposals/approve-all")
+    def approve_all_route(
+        ids: Annotated[list[int], Form()],
+        status: Annotated[Status, Form()] = "pending",
+        kind: Annotated[Kind, Form()] = "",
+    ):
+        """Approve the proposals that were on screen, one by one, stopping at the first that fails."""
+        query: dict = {"status": status, "kind": kind, "approved": 0}
+        for position, proposal_id in enumerate(ids, start=1):
+            try:
+                approve(store, crm, proposal_id)
+            except NotWaiting:
+                continue  # decided elsewhere since the page was loaded
+            except Exception:
+                log.exception("Proposal %d failed", proposal_id)
+            if store.get(proposal_id).status != "approved":
+                query |= {"done": proposal_id, "left": len(ids) - position}
+                break
+            query["approved"] += 1
         return RedirectResponse(f"/?{urlencode(query)}", 303)
 
     @app.post("/proposals/{proposal_id}/approve")

@@ -41,6 +41,15 @@ nav.kinds { font-size: 0.875rem; border: 0; }
 .flash.failed { background: var(--warn-bg); color: var(--warn); }
 .empty { padding-block: 4rem; text-align: center; color: var(--muted); }
 
+.approve-all { margin-block-start: 1.25rem; }
+.approve-all summary {
+  display: inline-block; min-height: 2.75rem; padding: 0.5rem 1rem; font-weight: 600; cursor: pointer;
+  border: 1px solid var(--control); border-radius: 0.375rem;
+}
+.approve-all summary:hover { border-color: var(--ink); }
+.approve-all form { margin-block-start: 0.75rem; padding: 1rem 1.5rem; background: var(--warn-bg); border-radius: 0.5rem; }
+.approve-all p { margin: 0 0 0.75rem; }
+
 article {
   margin-block: 1.25rem; padding: 1.25rem 1.5rem; background: var(--card);
   border: 1px solid var(--line); border-radius: 0.5rem; scroll-margin-top: 5rem;

@@ -25,7 +25,14 @@
   </nav>
 </header>
 
-{% if done %}
+{% if approved is not none %}
+<div class="flash {{ 'failed' if done }}" role="{{ 'alert' if done else 'status' }}">
+  <p>
+    <strong>Approved {{ approved }}.</strong>
+    {% if done %}Stopped at "{{ done.proposal.title }}": {{ done.result }} {{ left }} still waiting.{% endif %}
+  </p>
+</div>
+{% elif done %}
 <div class="flash {{ done.status }}" role="{{ 'alert' if done.status == 'failed' else 'status' }}">
   <p>
     <strong>{% if again and done.status in ("approved", "rejected") %}This was already decided: {% endif %}{{ status_labels.get(done.status, "In progress") }}.</strong>
@@ -39,6 +46,24 @@
 <main id="queue">
   {% if not rows %}
   <p class="empty">{% if status == "pending" and not kind %}Nothing is waiting for review.{% else %}Nothing here.{% endif %}</p>
+  {% endif %}
+
+  {% if rows and status in ("pending", "failed") %}
+  {% set unsure = rows | selectattr("proposal.confidence", "equalto", "low") | list | length %}
+  {% set creates = rows | selectattr("proposal.create") | list | length %}
+  <details class="approve-all">
+    <summary>Approve all {{ rows | length }} in this tab</summary>
+    <form method="post" action="/proposals/approve-all" aria-label="Approve all in this tab">
+      <p>
+        This saves {{ rows | length }} {{ "change" if rows | length == 1 else "changes" }} to the CRM, one at a time, and stops if one fails.
+        {% if unsure %}<strong>{{ unsure }} {{ "is" if unsure == 1 else "are" }} low confidence.</strong>{% endif %}
+        {% if creates %}<strong>{{ creates }} {{ "creates a new account, which" if creates == 1 else "create new accounts, which" }} cannot be deleted.</strong>{% endif %}
+      </p>
+      {% for row in rows %}<input type="hidden" name="ids" value="{{ row.id }}">{% endfor %}
+      <input type="hidden" name="status" value="{{ status }}"><input type="hidden" name="kind" value="{{ kind }}">
+      <button type="submit" class="approve">Yes, approve all {{ rows | length }}</button>
+    </form>
+  </details>
   {% endif %}
 
   {% for row in rows %}

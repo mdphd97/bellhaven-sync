@@ -176,3 +176,66 @@ def test_waiting_item_keeps_showing_its_last_failure(web, store, item, crm, site
 def test_blocked_requests_carry_security_headers_too(web):
     response = web.post("/proposals/1/approve", headers={"Sec-Fetch-Site": "cross-site"})
     assert "content-security-policy" in response.headers
+
+
+def shown_ids(html):
+    form = re.search(r'<form[^>]*action="/proposals/approve-all".*?</form>', html, re.DOTALL)
+    return [int(i) for i in re.findall(r'name="ids" value="(\d+)"', form[0])] if form else None
+
+
+def approve_all(web, kind=""):
+    ids = shown_ids(web.get(f"/?kind={kind}").text)
+    response = web.post("/proposals/approve-all", data={"ids": ids, "kind": kind}, headers=SAME_SITE)
+    assert response.status_code == 303
+    return web.get(response.headers["location"]).text
+
+
+def test_approve_all_covers_exactly_the_open_tab(web, store, crm):
+    page = approve_all(web, "duplicate")
+    assert "Approved 7" in page
+    assert {r.proposal.kind for r in store.list("approved")} == {"duplicate"}
+    assert (len(store.list("approved")), len(store.list("pending"))) == (7, 21)
+
+
+def test_approve_all_on_all_types_corrects_everything(web, store, crm):
+    assert "Approved 28" in approve_all(web)
+    assert len(crm.rows) == 127
+
+
+def test_approve_all_ignores_items_that_were_not_on_screen(web, store, crm, item):
+    ids = shown_ids(web.get("/?kind=review").text)
+    hidden = ids.pop()
+    web.post("/proposals/approve-all", data={"ids": ids, "kind": "review"}, headers=SAME_SITE)
+    assert store.get(hidden).status == "pending" and len(crm.writes) == 1
+
+
+def test_approve_all_stops_at_the_first_failure(web, store, crm):
+    crm.fail_next_update = True
+    page = approve_all(web, "duplicate")
+    assert "Approved 0" in page and "6 still waiting" in page and "Could not reach the CRM" in page
+    assert (len(store.list("failed")), len(store.list("pending")), crm.writes) == (1, 27, [])
+
+
+def test_approve_all_skips_items_decided_in_another_tab(web, store, crm):
+    ids = shown_ids(web.get("/?kind=review").text)
+    store.finish(ids[0], "rejected")
+    web.post("/proposals/approve-all", data={"ids": [*ids, 999]}, headers=SAME_SITE)
+    assert store.get(ids[0]).status == "rejected" and store.get(ids[1]).status == "approved"
+
+
+def test_approve_all_warns_about_low_confidence_and_new_accounts(web):
+    assert "2 are low confidence" in web.get("/?kind=duplicate").text
+    assert "cannot be deleted" in web.get("/?kind=create").text
+    assert "cannot be deleted" not in web.get("/?kind=review").text
+
+
+def test_approve_all_is_only_offered_when_there_is_something_to_approve(web, store):
+    assert shown_ids(web.get("/?status=approved").text) is None
+    store.sync([])
+    assert shown_ids(web.get("/").text) is None
+
+
+def test_approve_all_is_blocked_from_other_sites(web, crm):
+    ids = shown_ids(web.get("/").text)
+    assert web.post("/proposals/approve-all", data={"ids": ids}, headers={"Origin": "https://evil.test"}).status_code == 403
+    assert crm.writes == []
