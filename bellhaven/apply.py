@@ -1,0 +1,101 @@
+"""Carry out a reviewer's decision. This is the only module that writes to the CRM."""
+
+from bellhaven.crm import CRM, CRMError
+from bellhaven.match import Proposal, needs_chow, same_address
+from bellhaven.store import Store
+
+NOT_COMPARED = {"updated_at", "parent_name"}
+
+
+class NotWaiting(Exception):
+    """The proposal was already decided, or another request is acting on it."""
+
+
+class Refused(Exception):
+    """Applying the proposal would be wrong or unsafe now."""
+
+
+def approve(store: Store, crm: CRM, proposal_id: int) -> None:
+    """Apply a proposal. Check the stored status and result afterwards: it may have been refused."""
+    if not store.claim(proposal_id):
+        raise NotWaiting
+    try:
+        result = _apply(crm, store.get(proposal_id).proposal)
+    except (Refused, CRMError) as error:
+        store.finish(proposal_id, "failed", str(error))
+    except Exception:
+        store.finish(proposal_id, "failed", "Unexpected error. See the app's log, then try again.")
+        raise
+    else:
+        store.finish(proposal_id, "approved", result)
+
+
+def reject(store: Store, proposal_id: int, reason: str = "") -> None:
+    if not store.claim(proposal_id):
+        raise NotWaiting
+    store.finish(proposal_id, "rejected", reason)
+
+
+def _apply(crm: CRM, proposal: Proposal) -> str:
+    if proposal.kind == "create":
+        account = _ensure_account(crm, proposal.create, others_allowed=False)
+        return f"Created {account['account_id']}"
+    if proposal.kind == "chow_create":
+        _check_unchanged(crm.get(proposal.account_id), proposal.before)
+        account = _ensure_account(crm, proposal.create, others_allowed=True)
+        _update(crm, proposal.account_id, {"chow_current_account": account["account_id"]})
+        return f"Created {account['account_id']} and linked the old account to it"
+
+    current = crm.get(proposal.account_id)
+    if not _differences(current, proposal.changes):
+        return "The CRM already had this change"
+    _check_unchanged(current, proposal.before)
+    if "parent_id" in proposal.changes and needs_chow(current):
+        raise Refused("Billing SOP: this account has revenue and unpaid AR, so its parent must not change.")
+    for link in ("duplicate_of_account", "chow_current_account"):
+        if link in proposal.changes and crm.get(proposal.changes[link])["duplicate_of_account"]:
+            raise Refused("The account this points to is itself marked as a duplicate. Run the pipeline again.")
+    _update(crm, proposal.account_id, proposal.changes)
+    return "Saved: " + ", ".join(proposal.changes)
+
+
+def _differences(account: dict, wanted: dict) -> list[str]:
+    return [k for k, v in wanted.items() if k not in NOT_COMPARED and account.get(k) != v]
+
+
+def _check_unchanged(current: dict, before: dict) -> None:
+    changed = _differences(current, before)
+    if changed:
+        raise Refused(f"The account changed since this was proposed ({', '.join(changed)}). Run the pipeline again.")
+
+
+def _update(crm: CRM, account_id: str, fields: dict) -> None:
+    crm.update(account_id, fields)
+    missing = _differences(crm.get(account_id), fields)
+    if missing:
+        raise CRMError(f"The CRM accepted the change but did not save: {', '.join(missing)}")
+
+
+def _ensure_account(crm: CRM, fields: dict, others_allowed: bool) -> dict:
+    """Create the account unless it exists. The CRM cannot delete, so a retry must never create a second one."""
+
+    def at_address() -> list[dict]:
+        place = (fields["billing_street"], fields["billing_city"], fields["billing_state"], fields["billing_zip"])
+        return [a for a in crm.accounts() if not a["duplicate_of_account"] and same_address(a, *place)]
+
+    def ours() -> dict | None:
+        return next((a for a in at_address() if a["parent_id"] == fields["parent_id"]), None)
+
+    account = ours()
+    if not account:
+        others = at_address()
+        if others and not others_allowed:
+            raise Refused(f"{others[0]['name']} now exists at this address. Run the pipeline again.")
+        crm.create(fields)
+        account = ours()
+    if not account:
+        raise CRMError("The CRM accepted the new account but it cannot be found. Check the CRM before trying again.")
+    missing = _differences(account, fields)
+    if missing:
+        raise CRMError(f"Account {account['account_id']} exists but these fields differ: {', '.join(missing)}")
+    return account

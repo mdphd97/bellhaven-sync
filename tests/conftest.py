@@ -45,3 +45,55 @@ def locations(site, pages):
     from bellhaven.scrape import fetch_locations
 
     return fetch_locations(site(pages))
+
+
+class FakeCRM:
+    """In-memory CRM with the same methods as the real client. Records every write."""
+
+    def __init__(self, accounts, contacts=()):
+        self.rows = {a["account_id"]: dict(a) for a in accounts}
+        self.people = list(contacts)
+        self.writes = []
+        self.fail_next_update = False
+
+    def accounts(self):
+        return [dict(a) for a in self.rows.values()]
+
+    def contacts(self):
+        return self.people
+
+    def get(self, account_id):
+        from bellhaven.crm import CRMError
+
+        if account_id not in self.rows:
+            raise CRMError("404 Account not found")
+        return dict(self.rows[account_id])
+
+    def update(self, account_id, fields):
+        from bellhaven.crm import CRMError
+
+        if self.fail_next_update:
+            self.fail_next_update = False
+            raise CRMError("Could not reach the CRM (ConnectError)")
+        self.writes.append(("update", account_id, fields))
+        self._save(account_id, fields)
+        return self.get(account_id)
+
+    def create(self, fields):
+        account_id = f"NEW{len(self.rows)}"
+        self.writes.append(("create", account_id, fields))
+        blank = {k: 0 if isinstance(v, int) else "" for k, v in next(iter(self.rows.values())).items()}
+        self.rows[account_id] = {**blank, "account_id": account_id}
+        self._save(account_id, fields)
+        return self.get(account_id)
+
+    def _save(self, account_id, fields):
+        row = self.rows[account_id]
+        row.update(fields)
+        row["parent_name"] = self.rows[row["parent_id"]]["name"] if row["parent_id"] else ""
+        row["updated_at"] = f"write {len(self.writes)}"
+
+
+@pytest.fixture
+def crm(accounts, contacts):
+    return FakeCRM(accounts, contacts)
