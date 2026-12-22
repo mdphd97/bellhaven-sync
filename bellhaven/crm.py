@@ -25,11 +25,14 @@ class CRM:
         except httpx.HTTPError as error:
             raise CRMError(f"Could not reach the CRM ({type(error).__name__})") from error
         if response.is_error:
-            detail = response.text[:300].replace(self._token, "[token]")
+            detail = response.text.replace(self._token, "[token]")[:300]
             raise CRMError(f"CRM refused {method} {path}: {response.status_code} {detail}")
-        return response.json()
+        try:
+            return response.json()
+        except ValueError as error:
+            raise CRMError(f"The CRM's reply to {method} {path} was not JSON") from error
 
-    def _all(self, path: str) -> list[dict]:
+    def _all(self, path: str, id_field: str) -> list[dict]:
         rows: list[dict] = []
         page = 1
         while True:
@@ -40,13 +43,15 @@ class CRM:
             page += 1
         if len(rows) != body["total"]:
             raise CRMError(f"Read {len(rows)} {path} but the CRM says there are {body['total']}")
+        if len({row[id_field] for row in rows}) != len(rows):
+            raise CRMError(f"The {path} list changed while it was being read: a row came back more than once")
         return rows
 
     def accounts(self) -> list[dict]:
-        return self._all("accounts")
+        return self._all("accounts", "account_id")
 
     def contacts(self) -> list[dict]:
-        return self._all("contacts")
+        return self._all("contacts", "contact_id")
 
     def get(self, account_id: str) -> dict:
         return self._call("GET", f"accounts/{account_id}")

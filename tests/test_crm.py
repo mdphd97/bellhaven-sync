@@ -62,3 +62,22 @@ def test_connection_problems_are_crm_errors():
 
     with pytest.raises(CRMError):
         crm(handler).get("A1")
+
+
+def test_token_is_removed_even_where_the_message_is_cut():
+    crm_ = crm(lambda r: httpx.Response(500, text="x" * 293 + TOKEN))
+    with pytest.raises(CRMError) as error:
+        crm_.get("A1")
+    assert "secret" not in str(error.value)
+
+
+@pytest.mark.parametrize("body", ["<html>maintenance</html>", ""])
+def test_a_reply_that_is_not_json_is_a_crm_error(body):
+    with pytest.raises(CRMError):
+        crm(lambda r: httpx.Response(200, text=body)).accounts()
+
+
+def test_stops_if_a_row_repeats_across_pages(accounts):
+    shifted = [*accounts[:100], accounts[99], *accounts[101:]]
+    with pytest.raises(CRMError, match="more than once"):
+        crm(paged(shifted)).accounts()

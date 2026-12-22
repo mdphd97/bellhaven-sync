@@ -50,12 +50,13 @@ An account matches a location when the street is the same after expanding abbrev
 | Finding | What approving does |
 |---|---|
 | Wrong name, address or parent | Corrects those fields |
+| On the website, but not `Active` in the CRM | Sets it back to `Active` |
 | Wrong parent, with revenue **and** unpaid AR | Keeps the old account, creates one under Bellhaven, and links the old one with `chow_current_account` |
 | Several accounts for one facility | Marks the extras `Inactive` and sets `duplicate_of_account` |
 | On the website, not in the CRM | Creates the account |
 | In the CRM under Bellhaven, not on the website | Sets `Needs Review` with a note. If a new owner already has an account at that address and the SOP applies, links to it instead |
 
-When several accounts share an address, the one to keep is chosen by, in order: already under Bellhaven, has revenue, phone matches the website, administrator matches the website. If none of these separates them, the proposal is marked low confidence.
+When several accounts share an address, the one to keep is chosen by, in order: active, already under Bellhaven, has revenue, phone matches the website, administrator matches the website. If none of these separates them, the proposal is marked low confidence.
 
 ### Safeguards when approving
 

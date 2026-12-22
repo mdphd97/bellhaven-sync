@@ -59,7 +59,7 @@ def _directory(client: httpx.Client) -> list[str]:
         stated = int(count[1])
         found += _community_links(soup, ".card h3 a[href]")
         path = next((a["href"] for a in soup.select(".pager a[href]") if "Next" in a.get_text()), None)
-    if len(set(found)) != stated:
+    if not found or len(set(found)) != stated:
         raise ScrapeError(f"Directory says {stated} communities but {len(set(found))} were found")
     return found
 
@@ -71,7 +71,8 @@ def _location(client: httpx.Client, path: str) -> Location:
     lines = list(address.stripped_strings) if address else []
     place = CITY_LINE.fullmatch(lines[1]) if len(lines) == 2 else None
     offerings = tuple(b.get_text(strip=True) for b in care.select(".badge")) if care else ()
-    if not (heading and place and offerings):
+    name = heading.get_text(strip=True) if heading else ""
+    if not (name and place and offerings and all(offerings)):
         raise ScrapeError(f"{path} is missing a name, address or care offering; has the layout changed?")
 
     def text(key: str) -> str:
@@ -79,7 +80,7 @@ def _location(client: httpx.Client, path: str) -> Location:
 
     return Location(
         slug=path.rsplit("/", 1)[1],
-        name=heading.get_text(strip=True),
+        name=name,
         street=lines[0],
         city=place[1],
         state=place[2],

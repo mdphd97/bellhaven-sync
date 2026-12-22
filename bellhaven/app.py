@@ -1,5 +1,6 @@
 """The review page. Runs on this computer only."""
 
+import logging
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlencode, urlsplit
@@ -18,6 +19,7 @@ from bellhaven.crm import CRM
 from bellhaven.match import Proposal
 from bellhaven.store import Store
 
+log = logging.getLogger("bellhaven")
 HERE = Path(__file__).parent
 Status = Literal["pending", "failed", "approved", "rejected", "superseded"]
 Kind = Literal["", "update", "duplicate", "chow_create", "chow_link", "create", "review"]
@@ -76,8 +78,9 @@ def create_app(store: Store, crm: CRM, crm_browser_url: str) -> FastAPI:
     async def protect(request: Request, call_next):
         # Without this, any website open in the same browser could approve proposals.
         if request.method != "GET" and not _same_origin(request):
-            return PlainTextResponse("Blocked: this request did not come from the review page.", 403)
-        response = await call_next(request)
+            response = PlainTextResponse("Blocked: this request did not come from the review page.", 403)
+        else:
+            response = await call_next(request)
         response.headers.update(HEADERS)
         return response
 
@@ -110,6 +113,9 @@ def create_app(store: Store, crm: CRM, crm_browser_url: str) -> FastAPI:
             action()
         except NotWaiting:
             again = True
+        except Exception:
+            # approve() has already recorded the failure, so show it in the queue instead of an error page.
+            log.exception("Proposal %d failed", proposal_id)
         query = {"status": status, "kind": kind, "done": proposal_id} | ({"again": 1} if again else {})
         return RedirectResponse(f"/?{urlencode(query)}", 303)
 

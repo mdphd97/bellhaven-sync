@@ -143,3 +143,36 @@ def test_security_headers(web):
 def test_empty_queue_says_so(web, store):
     store.sync([])
     assert "Nothing is waiting" in web.get("/").text
+
+
+def test_duplicate_card_shows_the_kept_account(web, store):
+    row = next(r for r in store.list() if r.proposal.account_id == "001QU150PM4Z15UA71")
+    html = card(web.get("/").text, row.id)
+    assert "Kept account" in html and "Gloria Lambert" in html
+
+
+def test_unexpected_error_returns_to_the_queue_with_a_message(web, crm, item):
+    crm.get = lambda account_id: 1 / 0
+    response = web.post(f"/proposals/{item('Portsmouth').id}/approve", headers=SAME_SITE)
+    assert response.status_code == 303
+    assert "Unexpected error" in web.get(response.headers["location"]).text
+
+
+def test_acting_on_an_item_that_is_no_longer_needed_says_so(web, store, item):
+    row = item("Portsmouth")
+    store.sync([])
+    response = web.post(f"/proposals/{row.id}/approve", headers=SAME_SITE)
+    page = web.get(response.headers["location"]).text
+    assert "already decided" not in page and "Nothing was changed" in page
+
+
+def test_waiting_item_keeps_showing_its_last_failure(web, store, item, crm, site, pages):
+    row = item("Portsmouth")
+    store.finish(row.id, "failed", "Check the CRM first")
+    run(site(pages), crm, store)
+    assert "Check the CRM first" in card(web.get("/").text, row.id)
+
+
+def test_blocked_requests_carry_security_headers_too(web):
+    response = web.post("/proposals/1/approve", headers={"Sec-Fetch-Site": "cross-site"})
+    assert "content-security-policy" in response.headers

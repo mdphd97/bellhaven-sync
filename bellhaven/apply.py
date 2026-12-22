@@ -41,7 +41,10 @@ def _apply(crm: CRM, proposal: Proposal) -> str:
         account = _ensure_account(crm, proposal.create, others_allowed=False)
         return f"Created {account['account_id']}"
     if proposal.kind == "chow_create":
-        _check_unchanged(crm.get(proposal.account_id), proposal.before)
+        old = crm.get(proposal.account_id)
+        if _already_linked(crm, old, proposal):
+            return f"The CRM already had this change: linked to {old['chow_current_account']}"
+        _check_unchanged(old, proposal.before)
         account = _ensure_account(crm, proposal.create, others_allowed=True)
         _update(crm, proposal.account_id, {"chow_current_account": account["account_id"]})
         return f"Created {account['account_id']} and linked the old account to it"
@@ -53,10 +56,22 @@ def _apply(crm: CRM, proposal: Proposal) -> str:
     if "parent_id" in proposal.changes and needs_chow(current):
         raise Refused("Billing SOP: this account has revenue and unpaid AR, so its parent must not change.")
     for link in ("duplicate_of_account", "chow_current_account"):
-        if link in proposal.changes and crm.get(proposal.changes[link])["duplicate_of_account"]:
-            raise Refused("The account this points to is itself marked as a duplicate. Run the pipeline again.")
+        if link in proposal.changes and not _is_current(crm.get(proposal.changes[link])):
+            raise Refused("The account this points to is no longer in use. Run the pipeline again.")
     _update(crm, proposal.account_id, proposal.changes)
     return "Saved: " + ", ".join(proposal.changes)
+
+
+def _is_current(account: dict) -> bool:
+    replaced = account["duplicate_of_account"] or account["chow_current_account"]
+    return account["status"] != "Inactive" and not replaced
+
+
+def _already_linked(crm: CRM, old: dict, proposal: Proposal) -> bool:
+    """True if an earlier attempt saved the link but its reply never arrived."""
+    if _differences(old, proposal.before) != ["chow_current_account"]:
+        return False
+    return not _differences(crm.get(old["chow_current_account"]), proposal.create)
 
 
 def _differences(account: dict, wanted: dict) -> list[str]:
@@ -81,7 +96,7 @@ def _ensure_account(crm: CRM, fields: dict, others_allowed: bool) -> dict:
 
     def at_address() -> list[dict]:
         place = (fields["billing_street"], fields["billing_city"], fields["billing_state"], fields["billing_zip"])
-        return [a for a in crm.accounts() if not a["duplicate_of_account"] and same_address(a, *place)]
+        return [a for a in crm.accounts() if _is_current(a) and same_address(a, *place)]
 
     def ours() -> dict | None:
         return next((a for a in at_address() if a["parent_id"] == fields["parent_id"]), None)

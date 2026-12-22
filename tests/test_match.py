@@ -225,3 +225,65 @@ def test_po_box_spellings(run, find):
     for spelling in ("P.O. Box 517", "P O Box 517", "PO BOX 517"):
         find("Bellhaven of Ashtabula")["billing_street"] = spelling
         assert for_account(run()[0], find("Bellhaven of Ashtabula")["account_id"]) == []
+
+
+def test_keeps_the_active_copy_even_if_the_inactive_one_has_revenue(run, accounts):
+    inactive = next(a for a in accounts if a["account_id"] == "001QU150PM4Z15UA71")
+    inactive.update(status="Inactive", lifetime_revenue=5000)
+    [p] = for_account(run()[0], inactive["account_id"])
+    assert p.kind == "duplicate"
+    assert for_account(run()[0], "001EGU7BMJ942ZTRE6") == []
+
+
+@pytest.mark.parametrize("status", ["Inactive", "Needs Review"])
+def test_listed_facility_whose_account_is_not_active_is_reactivated(run, find, status):
+    find("Bellhaven of Saline")["status"] = status
+    [p] = for_account(run()[0], find("Bellhaven of Saline")["account_id"])
+    assert (p.kind, p.changes) == ("update", {"status": "Active"})
+    assert p.title.startswith("Reactivate")
+
+
+def test_unlisted_account_is_not_linked_to_an_inactive_one(run, find):
+    find("Millstone Care of Sandusky")["status"] = "Inactive"
+    [p] = for_account(run()[0], SANDUSKY)
+    assert p.kind == "review"
+
+
+def test_two_possible_new_owners_lower_confidence(run, find, accounts):
+    other = {**find("Millstone Care of Sandusky"), "account_id": "001ZZZ", "name": "Rival of Sandusky"}
+    accounts.append(other)
+    [p] = for_account(run()[0], SANDUSKY)
+    assert p.confidence == "low" and any("Rival of Sandusky" in w for w in p.warnings)
+
+
+def test_duplicate_evidence_shows_the_kept_account_too(run):
+    [p] = for_account(run()[0], "001QU150PM4Z15UA71")
+    kept = {row["field"]: row["kept"] for row in p.evidence}
+    assert kept["Phone"] == "(734) 503-1363" and kept["Administrator"] == "Gloria Lambert"
+    assert kept["Revenue, unpaid AR"] == "$0, $0"
+
+
+def test_copies_of_an_account_that_still_has_to_move_say_so(run, find):
+    [loser] = for_account(run()[0], find("Kettering Care Centre")["account_id"])
+    assert any("still has to be moved to Bellhaven" in w for w in loser.warnings)
+    [settled] = for_account(run()[0], "001QU150PM4Z15UA71")
+    assert settled.warnings == []
+
+
+def test_blank_phones_are_not_a_match(run, find, locations):
+    ashtabula = next(loc for loc in locations if loc.city == "Ashtabula")
+    find("Bellhaven of Ashtabula")["phone"] = ""
+    assert [p.kind for p in run(locs=[replace(ashtabula, phone="")])[0] if p.create] == ["create"]
+
+
+def test_former_administrators_do_not_count(run, contacts):
+    gloria = next(c for c in contacts if c["name"] == "Gloria Lambert")
+    gloria["is_active"] = False
+    [p] = for_account(run()[0], "001QU150PM4Z15UA71")
+    assert "administrator" not in p.reason
+
+
+def test_first_recognised_care_offering_is_used(run, locations):
+    batavia = next(loc for loc in locations if loc.city == "Batavia")
+    [p] = [p for p in run(locs=[replace(batavia, care=("Hospice", "Assisted Living"))])[0] if p.kind == "create"]
+    assert p.create["care_type"] == "Assisted Living" and "Hospice" in p.create["note"]

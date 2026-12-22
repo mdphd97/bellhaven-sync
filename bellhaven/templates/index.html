@@ -28,7 +28,8 @@
 {% if done %}
 <div class="flash {{ done.status }}" role="{{ 'alert' if done.status == 'failed' else 'status' }}">
   <p>
-    <strong>{% if again %}This was already decided: {% endif %}{{ status_labels.get(done.status, 'In progress') }}.</strong>
+    <strong>{% if again and done.status in ("approved", "rejected") %}This was already decided: {% endif %}{{ status_labels.get(done.status, "In progress") }}.</strong>
+    {% if again %}Nothing was changed.{% endif %}
     {{ done.proposal.title }}{% if done.result %}. {{ done.result }}{% endif %}
   </p>
   {% if done.proposal.account_id %}<a href="/crm/{{ done.proposal.account_id }}" target="_blank" rel="noreferrer">See it in the CRM</a>{% endif %}
@@ -65,11 +66,11 @@
       <div class="scroll" tabindex="0" role="region" aria-label="Evidence for {{ p.title }}">
         <table>
           <caption>Evidence</caption>
-          <thead><tr><th scope="col">Field</th><th scope="col">{{ p.against }}</th><th scope="col">CRM</th><th scope="col">Result</th></tr></thead>
+          <thead><tr><th scope="col">Field</th><th scope="col">{{ p.against }}</th>{% if p.evidence[0].kept is defined %}<th scope="col">Kept account</th><th scope="col">This account</th>{% else %}<th scope="col">CRM</th>{% endif %}<th scope="col">Result</th></tr></thead>
           <tbody>
             {% for e in p.evidence %}
             <tr {% if e.agrees == false %}class="differs"{% endif %}>
-              <th scope="row">{{ e.field }}</th><td>{{ e.other }}</td><td>{{ e.crm }}</td>
+              <th scope="row">{{ e.field }}</th><td>{{ e.other }}</td>{% if e.kept is defined %}<td>{{ e.kept }}</td>{% endif %}<td>{{ e.crm }}</td>
               <td>{{ "Match" if e.agrees else ("Differs" if e.agrees == false else "Not compared") }}</td>
             </tr>
             {% endfor %}
@@ -98,7 +99,7 @@
     </div>
 
     {% if row.status in ("pending", "failed") %}
-    {% if row.status == "failed" %}<p class="warning"><strong>Last attempt failed:</strong> {{ row.result }}</p>{% endif %}
+    {% if row.result %}<p class="warning"><strong>Last attempt failed:</strong> {{ row.result }}</p>{% endif %}
     <div class="actions">
       <form method="post" action="/proposals/{{ row.id }}/approve" aria-label="Approve {{ p.title }}">
         <input type="hidden" name="status" value="{{ status }}"><input type="hidden" name="kind" value="{{ kind }}">

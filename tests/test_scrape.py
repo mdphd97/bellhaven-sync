@@ -66,3 +66,20 @@ def test_stops_when_required_detail_is_missing(site, pages, old, new):
 def test_ignores_links_that_leave_the_community_pages(site, pages):
     pages["/"] += '<a href="https://evil.test/communities/x">x</a><a href="/communities/../admin">y</a>'
     assert len(fetch_locations(site(pages))) == 35
+
+
+def test_stops_when_the_directory_is_empty(site, pages):
+    pages["/communities"] = "<html><body>Page 1 of 1 · 0 communities listed</body></html>"
+    with pytest.raises(ScrapeError):
+        fetch_locations(site(pages))
+
+
+@pytest.mark.parametrize("old,new", [
+    ("<h1>Bellhaven of Maplewood</h1>", "<h1></h1>"),
+    ('<span class="badge">Assisted Living</span>', '<span class="badge"> </span>'),
+])
+def test_stops_when_required_detail_is_blank(site, pages, old, new):
+    assert old in pages[MAPLEWOOD]
+    pages[MAPLEWOOD] = pages[MAPLEWOOD].replace(old, new)
+    with pytest.raises(ScrapeError, match="bellhaven-of-maplewood"):
+        fetch_locations(site(pages))

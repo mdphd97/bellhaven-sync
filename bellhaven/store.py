@@ -55,7 +55,7 @@ class Store:
             db.execute(SCHEMA)
 
     def _connect(self) -> sqlite3.Connection:
-        db = sqlite3.connect(self.path)
+        db = sqlite3.connect(self.path, timeout=30)
         db.row_factory = sqlite3.Row
         return db
 
@@ -75,7 +75,7 @@ class Store:
                     counts["new"] += 1
                 elif status in ("pending", "failed", "superseded"):
                     db.execute(
-                        "UPDATE proposals SET payload = ?, status = 'pending', result = '' WHERE fingerprint = ?",
+                        "UPDATE proposals SET payload = ?, status = 'pending' WHERE fingerprint = ?",
                         (payload, fingerprint),
                     )
                     counts["waiting"] += 1
@@ -83,7 +83,9 @@ class Store:
                     counts["reappeared"] += 1
             for fingerprint, status in known.items():
                 if status in ("pending", "failed") and fingerprint not in current:
-                    db.execute("UPDATE proposals SET status = 'superseded' WHERE fingerprint = ?", (fingerprint,))
+                    db.execute(
+                        "UPDATE proposals SET status = 'superseded', result = '' WHERE fingerprint = ?", (fingerprint,)
+                    )
                     counts["superseded"] += 1
         return counts
 

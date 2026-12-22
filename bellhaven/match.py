@@ -37,7 +37,7 @@ class Proposal:
     kind: str  # update, duplicate, create, chow_create, chow_link or review
     title: str
     reason: str
-    evidence: list[dict]  # rows of {field, other, crm, agrees}
+    evidence: list[dict]  # rows of {field, other, crm, agrees}, plus kept when comparing copies
     against: str = "Website"  # what the "other" column of the evidence is
     account_id: str | None = None
     changes: dict = field(default_factory=dict)
@@ -94,7 +94,7 @@ def _candidates(loc: Location, live: list[dict]) -> list[dict]:
     # split them by name if Bellhaven ever lists two on one campus.
     return [a for a in live if _at(a, loc)] or [
         a for a in live
-        if norm_name(a["name"]) == norm_name(loc.name) and a["phone"] == loc.phone
+        if norm_name(a["name"]) == norm_name(loc.name) and loc.phone and a["phone"] == loc.phone
         and _same_town(a, loc.city, loc.state)
     ]  # fmt: skip
 
@@ -109,6 +109,10 @@ def _owner(account: dict) -> str:
 
 def _money(account: dict) -> str:
     return f"${account['lifetime_revenue']:,} revenue, ${account['outstanding_ar']:,} unpaid"
+
+
+def _amounts(account: dict) -> str:
+    return f"${account['lifetime_revenue']:,}, ${account['outstanding_ar']:,}"
 
 
 def _place(account: dict) -> str:
@@ -129,8 +133,9 @@ class _Matcher:
         if len(parents) != 1:
             raise MatchError(f"Expected exactly one account named {BELLHAVEN!r}, found {len(parents)}")
         self.parent_id = parents[0]["account_id"]
-        self.contacts = {(c["account_id"], norm_name(c["name"])) for c in contacts}
-        self.admins = {c["account_id"]: c["name"] for c in contacts if c["title"] == "Administrator"}
+        self.admins = {
+            c["account_id"]: c["name"] for c in contacts if c["title"] == "Administrator" and c["is_active"]
+        }
         # Accounts already resolved as duplicates or replaced after a sale are history, not candidates.
         self.live = [
             a for a in sorted(accounts, key=lambda a: a["account_id"])
@@ -139,11 +144,13 @@ class _Matcher:
 
     def signals(self, account: dict, loc: Location) -> dict[str, bool]:
         """Reasons to trust one copy of a facility over another, strongest first."""
+        admin = self.admins.get(account["account_id"], "")
         return {
+            "it is the active one": account["status"] == "Active",
             "it is already under Bellhaven": account["parent_id"] == self.parent_id,
             "it has revenue history": account["lifetime_revenue"] > 0,
             "its phone matches the website": bool(loc.phone) and account["phone"] == loc.phone,
-            "its administrator matches the website": (account["account_id"], norm_name(loc.admin)) in self.contacts,
+            "its administrator matches the website": bool(admin) and norm_name(admin) == norm_name(loc.admin),
         }
 
     def rank(self, account: dict, loc: Location) -> tuple:
@@ -168,7 +175,8 @@ class _Matcher:
     def new_account(self, loc: Location, note: str) -> tuple[dict, list[str]]:
         unknown = [c for c in loc.care if c not in CARE_TYPES]
         warnings = [f"Care offering not recognised: {c}. Set the care type by hand." for c in unknown]
-        extra = loc.care[1:]
+        main = next((c for c in loc.care if c in CARE_TYPES), None)
+        extra = [c for c in loc.care if c != main]
         fields = {
             "name": loc.name,
             "parent_id": self.parent_id,
@@ -176,7 +184,7 @@ class _Matcher:
             "billing_city": loc.city,
             "billing_state": loc.state,
             "billing_zip": loc.zip,
-            "care_type": CARE_TYPES.get(loc.care[0], ""),
+            "care_type": CARE_TYPES[main] if main else "",
             "status": "Active",
             "phone": loc.phone,
             "note": note + (f" Also offers {', '.join(extra)}." if extra else ""),
@@ -222,6 +230,8 @@ class _Matcher:
             changes["billing_state"] = loc.state
         if account["billing_zip"] != loc.zip:
             changes["billing_zip"] = loc.zip
+        if account["status"] != "Active":
+            changes["status"] = "Active"
         return changes
 
     def fix(self, account: dict, loc: Location, unsure_copies: int) -> Proposal | None:
@@ -261,10 +271,15 @@ class _Matcher:
             )
         if changes.keys() & {"billing_street", "billing_city", "billing_state", "billing_zip"}:
             reasons.append("Part of the address differs from the website, while the rest identifies the same facility.")
+        if "status" in changes:
+            reasons.append(f"The website lists this facility, but the CRM account is {account['status']}.")
         if unsure_copies:
             plural = "account" if unsure_copies == 1 else "accounts"
             reasons.append(f"{unsure_copies} other {plural} at this address could be the right one to keep instead.")
-        verb = "Move" if moving else "Rename" if "name" in changes else "Correct the address of"
+        verb = (
+            "Move" if moving else "Rename" if "name" in changes
+            else "Reactivate" if "status" in changes else "Correct the address of"
+        )  # fmt: skip
         target = " to Bellhaven" if moving else f" to {loc.name}" if "name" in changes else ""
         return Proposal(
             kind="update",
@@ -280,8 +295,16 @@ class _Matcher:
     def extra_copy(self, account: dict, keep: dict, loc: Location) -> Proposal:
         mine, best = self.signals(account, loc), self.signals(keep, loc)
         why = [text for text, hit in best.items() if hit and not mine[text]]
+        evidence = [
+            {**row, "kept": kept_row["crm"]}
+            for row, kept_row in zip(self.evidence(account, loc), self.evidence(keep, loc), strict=True)
+        ]
+        evidence.append({**_row("Revenue, unpaid AR", "Not on site", _amounts(account), None), "kept": _amounts(keep)})
+        warnings = []
+        if keep["parent_id"] != self.parent_id:
+            warnings.append(f"The kept account, {keep['name']}, still has to be moved to Bellhaven. Decide on that first.")
         common = {
-            "evidence": self.evidence(account, loc),
+            "evidence": evidence,
             "account_id": account["account_id"],
             "before": account,
             "confidence": "high" if why else "low",
@@ -294,6 +317,7 @@ class _Matcher:
                 reason=f"This facility already has a current account, {kept}. The old one has {_money(account)}, so the "
                 "billing SOP says to keep it unchanged and only link it.",
                 changes={"chow_current_account": keep["account_id"]},
+                warnings=warnings,
                 **common,
             )
         no_rival = not keep["parent_id"] and account["parent_id"]
@@ -303,6 +327,8 @@ class _Matcher:
             + ("it is the only one without a competing parent" if no_rival else "they look equal, so it is the lowest id")
         )  # fmt: skip
         owed = account["outstanding_ar"]
+        if owed > 0:
+            warnings.append(f"This copy has ${owed:,} unpaid. Tell billing before deactivating it.")
         return Proposal(
             kind="duplicate",
             title=f"Mark {account['name']} ({_parent_label(account)}) as a duplicate",
@@ -312,14 +338,14 @@ class _Matcher:
                 "status": "Inactive",
                 "note": _add_note(account, f"Duplicate of {kept}: same address."),
             },
-            warnings=[f"This copy has ${owed:,} unpaid. Tell billing before deactivating it."] if owed > 0 else [],
+            warnings=warnings,
             **common,
         )
 
     def unlisted(self, account: dict) -> Proposal:
         others = [
             a for a in self.live
-            if a["parent_id"] not in ("", self.parent_id)
+            if a["parent_id"] not in ("", self.parent_id) and a["status"] == "Active"
             and same_address(a, account["billing_street"], account["billing_city"], account["billing_state"], account["billing_zip"])
         ]  # fmt: skip
         if others and needs_chow(account):
@@ -332,7 +358,7 @@ class _Matcher:
                 "unchanged. The new owner's account already exists, so linking to it avoids creating a duplicate.",
                 against=other["name"],
                 evidence=[
-                    _row("Name", other["name"], account["name"], False),
+                    _row("Name", other["name"], account["name"], other["name"] == account["name"]),
                     _row("Street", other["billing_street"], account["billing_street"], True),
                     _row("City, state, zip", _place(other), _place(account), _place(other) == _place(account)),
                     _row("Parent", _parent_label(other), _parent_label(account), False),
@@ -341,7 +367,10 @@ class _Matcher:
                 account_id=account["account_id"],
                 changes={"chow_current_account": other["account_id"]},
                 before=account,
-                confidence="medium",
+                confidence="medium" if len(others) == 1 else "low",
+                warnings=[
+                    f"Another possible new owner is at this address: {o['name']} ({_parent_label(o)})." for o in others[1:]
+                ],
             )
         owner = f" {others[0]['name']} ({_parent_label(others[0])}) has the same address." if others else ""
         return Proposal(

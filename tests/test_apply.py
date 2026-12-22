@@ -177,3 +177,38 @@ def test_rejecting_everything_stays_rejected(store, crm, site, pages):
         reject(store, row.id)
     assert run(site(pages), crm, store)["new"] == 0
     assert crm.writes == []
+
+
+def test_chow_retry_when_the_link_was_saved_but_the_reply_was_lost(store, crm, item):
+    from bellhaven.crm import CRMError
+
+    row, save = item("Tiffin", "chow_create"), crm.update
+
+    def lost_reply(account_id, fields):
+        save(account_id, fields)
+        raise CRMError("Could not reach the CRM (ReadTimeout)")
+
+    crm.update = lost_reply
+    approve(store, crm, row.id)
+    assert store.get(row.id).status == "failed"
+    crm.update = save
+    approve(store, crm, row.id)
+    assert store.get(row.id).status == "approved"
+    assert [w[0] for w in crm.writes] == ["create", "update"]
+
+
+def test_facility_bought_back_gets_a_new_account_not_the_replaced_one(store, crm, item):
+    row = item("Tiffin", "chow_create")
+    old_id = row.proposal.account_id
+    first_time = crm.create({**row.proposal.create, "chow_current_account": old_id})["account_id"]
+    approve(store, crm, row.id)
+    assert store.get(row.id).status == "approved"
+    assert crm.get(old_id)["chow_current_account"] != first_time
+
+
+@pytest.mark.parametrize("fields", [{"chow_current_account": "OTHER"}, {"status": "Inactive"}])
+def test_refuses_to_point_at_an_account_that_is_no_longer_current(store, crm, item, fields):
+    row = item("Shores of Erie", "duplicate")
+    crm.rows[row.proposal.changes["duplicate_of_account"]].update(fields)
+    approve(store, crm, row.id)
+    assert crm.writes == [] and store.get(row.id).status == "failed"

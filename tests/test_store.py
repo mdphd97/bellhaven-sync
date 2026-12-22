@@ -111,3 +111,18 @@ def test_reports_approved_items_the_crm_still_gets_wrong(store):
 
 def test_unknown_id_is_none(store):
     assert store.get(99) is None
+
+
+def test_a_failure_message_survives_the_next_daily_run(store):
+    store.sync([proposal()])
+    store.finish(1, "failed", "Check the CRM before trying again")
+    store.sync([proposal()])
+    [row] = store.list()
+    assert (row.status, row.result) == ("pending", "Check the CRM before trying again")
+
+
+def test_superseded_items_drop_their_old_error(store):
+    store.sync([proposal()])
+    store.finish(1, "failed", "Could not reach the CRM")
+    store.sync([])
+    assert store.get(1).result == ""
