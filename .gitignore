@@ -2,7 +2,7 @@
 *.db
 *.db-*
 *.log
-*.lock.run
+.run.lock
 .venv/
 __pycache__/
 .pytest_cache/
