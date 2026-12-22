@@ -5,4 +5,7 @@
 - Billing SOP: an account with revenue and unpaid AR never changes parent. Keep it as it is, use a new or existing account for the new owner, and set `chow_current_account` on the old one.
 - The CRM has no delete. Anything that creates must be safe to retry.
 - `Proposal.fingerprint` decides whether something was already decided. Changing it re-opens every past decision.
+- Every decision goes through `Store.finish` or `Store.reopen`, which write the log in the same transaction. The log table refuses edits and deletes.
+- Approve all must never include low-confidence items. The server checks this, not only the page.
+- On the pages, red strikes out the old value, blue writes in the new one, and yellow means "look again". Keep those meanings.
 - The token lives in `.env`. Never print, log or commit it. The CRM browser's address contains it.

@@ -21,7 +21,8 @@ I used Claude Code to explore the data, plan and write the code, test-first. I r
 
 ## What I'd build next
 
-1. Alerts when a daily run fails, or when a location disappears from the website.
-2. Moving contacts from a duplicate to the account that is kept.
-3. A second source, such as state licensing records, to confirm sales the website only hints at.
-4. Support for other operators, each with its own scraper and the same rules and review page.
+1. Host it for the team, with the company's sign-in replacing the typed reviewer name. The log already records who decided what, but today it trusts what people type.
+2. Alerts when a daily run fails, or when a location disappears from the website.
+3. Moving contacts from a duplicate to the account that is kept.
+4. A second source, such as state licensing records, to confirm sales the website only hints at.
+5. Support for other operators, each with its own scraper and the same rules and review page.

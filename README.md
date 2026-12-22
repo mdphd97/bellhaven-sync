@@ -22,7 +22,13 @@ Reads the site and the CRM and adds proposals. It is safe to repeat: decided ite
 uv run python -m bellhaven.app
 ```
 
-Opens the review page at http://127.0.0.1:8000. Each tab also has "Approve all", which asks for confirmation, covers only the proposals on screen, and stops at the first failure.
+Opens the review page at http://127.0.0.1:8000.
+
+- **Your name** is asked for once per browser and saved with every decision. It is a label for a trusted team, not a login.
+- **Search** finds a facility by name, address, zip, owner or account id, whatever its status, including ones that need no change.
+- **Approve all** works on the whole list, one group, or search results. It asks first, stops at the first failure, and leaves low-confidence items for a person.
+- **Move back to waiting** undoes a rejection. An approval can't be undone here, but the log keeps the old values.
+- **Log** shows every decision and daily run by date: who, what, and the old and new values. Entries can only be added.
 
 ```bash
 uv run pytest
@@ -38,10 +44,11 @@ To run it daily, see [schedule/crontab](schedule/crontab).
 |---|---|
 | `bellhaven/scrape.py` | Reads every community from the website. Stops if anything looks incomplete. |
 | `bellhaven/match.py` | The rules. Turns locations and accounts into proposals. No network, no writes. |
-| `bellhaven/store.py` | Remembers proposals and decisions in SQLite. |
+| `bellhaven/store.py` | Remembers proposals and decisions in SQLite, and keeps the log. |
 | `bellhaven/run.py` | The daily command. Cannot write to the CRM. |
 | `bellhaven/apply.py` | Carries out a decision. The only file that writes to the CRM. |
-| `bellhaven/app.py` | The review page. |
+| `bellhaven/view.py` | Turns a proposal into what the pages show, and does the searching. |
+| `bellhaven/app.py` | The review page and the log page. |
 
 ### Matching
 
@@ -68,6 +75,9 @@ When several accounts share an address, the one to keep is chosen by, in order: 
 ## Known limits
 
 - Decisions live in `bellhaven.db` on one computer. That is why the schedule is cron and not GitHub Actions, where each run starts with an empty disk.
+- Reviewer names are typed, not verified. The CRM sees every change as coming from one API token.
 - Phone differences are shown as evidence but not corrected.
 - Contacts on duplicate accounts are not moved.
 - Two communities listed at the same street address would be confused with each other.
+
+The typeface is Atkinson Hyperlegible Next, chosen because it keeps characters such as 0 and O apart in account ids. It is used under the [SIL Open Font License](bellhaven/static/atkinson-LICENSE.txt).
