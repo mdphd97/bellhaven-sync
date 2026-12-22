@@ -69,6 +69,10 @@ def norm_name(name: str) -> str:
     return " ".join(words(name))
 
 
+def is_po_box(street: str) -> bool:
+    return norm_street(street).startswith(("po box", "p o box"))
+
+
 def needs_chow(account: dict) -> bool:
     """Billing SOP: with revenue history AND unpaid AR, the account must not change parent."""
     return account["lifetime_revenue"] > 0 and account["outstanding_ar"] > 0
@@ -89,7 +93,7 @@ def _at(account: dict, loc: Location) -> bool:
     return same_address(account, loc.street, loc.city, loc.state, loc.zip)
 
 
-def _candidates(loc: Location, live: list[dict]) -> list[dict]:
+def candidates(loc: Location, live: list[dict]) -> list[dict]:
     # shortcut: two listed communities at one street address would share candidates,
     # split them by name if Bellhaven ever lists two on one campus.
     return [a for a in live if _at(a, loc)] or [
@@ -133,7 +137,7 @@ def _correction_note(account: dict, changes: dict) -> str:
     return _add_note(account, f"Corrected to match the Bellhaven website. Before: {'; '.join(was)}.")
 
 
-class _Matcher:
+class Matcher:
     def __init__(self, accounts: list[dict], contacts: list[dict]):
         parents = [a for a in accounts if a["name"] == BELLHAVEN]
         if len(parents) != 1:
@@ -228,7 +232,7 @@ class _Matcher:
             changes["parent_id"] = self.parent_id
         if account["name"] != loc.name:
             changes["name"] = loc.name
-        if not _at(account, loc) and not norm_street(account["billing_street"]).startswith(("po box", "p o box")):
+        if not _at(account, loc) and not is_po_box(account["billing_street"]):
             changes["billing_street"] = loc.street
         if account["billing_city"].lower() != loc.city.lower():
             changes["billing_city"] = loc.city
@@ -405,12 +409,12 @@ def build_proposals(
     locations: list[Location], accounts: list[dict], contacts: list[dict]
 ) -> tuple[list[Proposal], list[dict]]:
     """Return (proposals, accounts that are already right)."""
-    matcher = _Matcher(accounts, contacts)
+    matcher = Matcher(accounts, contacts)
     proposals: list[Proposal] = []
     clean: list[dict] = []
     matched: set[str] = set()
     for loc in locations:
-        copies = sorted(_candidates(loc, matcher.live), key=lambda a: matcher.rank(a, loc))
+        copies = sorted(candidates(loc, matcher.live), key=lambda a: matcher.rank(a, loc))
         if not copies:
             proposals.append(matcher.create(loc))
             continue

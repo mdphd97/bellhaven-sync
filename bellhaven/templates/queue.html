@@ -133,7 +133,7 @@
       <thead><tr><th scope="col"><span class="hidden">Field</span></th><th scope="col">{{ p.against }}</th>{% if has_kept %}<th scope="col">Kept account</th>{% endif %}<th scope="col">{{ "This account" if has_kept else "CRM" }}</th><th scope="col"><span class="hidden">Result</span></th></tr></thead>
       <tbody>
         {% for r in rows %}
-        <tr class="{{ 'edited' if r.after }}">
+        <tr class="{{ 'edited' if r.after }}{{ ' note' if r.field == 'Note' }}">
           <th scope="row">{{ r.field }}</th>
           <td>{{ r.other }}</td>
           {% if has_kept %}<td>{{ r.kept }}</td>{% endif %}

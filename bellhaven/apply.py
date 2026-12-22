@@ -75,13 +75,13 @@ def _apply(crm: CRM, proposal: Proposal) -> tuple[str, str]:
     if "parent_id" in proposal.changes and needs_chow(current):
         raise Refused("Billing SOP: this account has revenue and unpaid AR, so its parent must not change.")
     for link in ("duplicate_of_account", "chow_current_account"):
-        if link in proposal.changes and not _is_current(crm.get(proposal.changes[link])):
+        if link in proposal.changes and not is_current(crm.get(proposal.changes[link])):
             raise Refused("The account this points to is no longer in use. Run the pipeline again.")
     _update(crm, proposal.account_id, proposal.changes)
     return "Saved to the CRM", proposal.account_id
 
 
-def _is_current(account: dict) -> bool:
+def is_current(account: dict) -> bool:
     replaced = account["duplicate_of_account"] or account["chow_current_account"]
     return account["status"] != "Inactive" and not replaced
 
@@ -119,7 +119,7 @@ def _ensure_account(crm: CRM, fields: dict, others_allowed: bool) -> dict:
 
     def at_address() -> list[dict]:
         place = (fields["billing_street"], fields["billing_city"], fields["billing_state"], fields["billing_zip"])
-        return [a for a in crm.accounts() if _is_current(a) and same_address(a, *place)]
+        return [a for a in crm.accounts() if is_current(a) and same_address(a, *place)]
 
     def ours() -> dict | None:
         return next((a for a in at_address() if a["parent_id"] == fields["parent_id"]), None)

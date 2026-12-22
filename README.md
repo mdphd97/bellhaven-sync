@@ -31,6 +31,12 @@ Opens the review page at http://127.0.0.1:8000.
 - **Log** shows every decision and daily run by date: who, what, and the old and new values. Entries can only be added.
 
 ```bash
+uv run python -m bellhaven.verify
+```
+
+Checks the CRM as it is now against the website, the billing SOP and the approved decisions. It lists anything wrong and anything still waiting, and changes nothing in the CRM.
+
+```bash
 uv run pytest
 ```
 
@@ -47,6 +53,7 @@ To run it daily, see [schedule/crontab](schedule/crontab).
 | `bellhaven/store.py` | Remembers proposals and decisions in SQLite, and keeps the log. |
 | `bellhaven/run.py` | The daily command. Cannot write to the CRM. |
 | `bellhaven/apply.py` | Carries out a decision. The only file that writes to the CRM. |
+| `bellhaven/verify.py` | Checks the final CRM. Compares records directly instead of reusing the proposal rules. |
 | `bellhaven/view.py` | Turns a proposal into what the pages show, and does the searching. |
 | `bellhaven/app.py` | The review page and the log page. |
 
@@ -56,7 +63,7 @@ An account matches a location when the street is the same after expanding abbrev
 
 | Finding | What approving does |
 |---|---|
-| Wrong name, address or parent | Corrects those fields |
+| Wrong name, address or parent | Corrects those fields and adds a note with the old values |
 | On the website, but not `Active` in the CRM | Sets it back to `Active` |
 | Wrong parent, with revenue **and** unpaid AR | Keeps the old account, creates one under Bellhaven, and links the old one with `chow_current_account` |
 | Several accounts for one facility | Marks the extras `Inactive` and sets `duplicate_of_account` |
@@ -76,6 +83,8 @@ When several accounts share an address, the one to keep is chosen by, in order: 
 
 - Decisions live in `bellhaven.db` on one computer. That is why the schedule is cron and not GitHub Actions, where each run starts with an empty disk.
 - Reviewer names are typed, not verified. The CRM sees every change as coming from one API token.
+- Accounts protected by the billing SOP get no note, because they have to stay as they are. The log has the details.
+- `verify` learns about SOP accounts from the approved decisions, so it can't tell if one was moved by hand before that.
 - Phone differences are shown as evidence but not corrected.
 - Contacts on duplicate accounts are not moved.
 - Two communities listed at the same street address would be confused with each other.
