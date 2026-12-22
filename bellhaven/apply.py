@@ -15,43 +15,45 @@ class Refused(Exception):
     """Applying the proposal would be wrong or unsafe now."""
 
 
-def approve(store: Store, crm: CRM, proposal_id: int) -> None:
+def approve(store: Store, crm: CRM, proposal_id: int, actor: str) -> None:
     """Apply a proposal. Check the stored status and result afterwards: it may have been refused."""
     if not store.claim(proposal_id):
         raise NotWaiting
     try:
-        result = _apply(crm, store.get(proposal_id).proposal)
+        result, account_id = _apply(crm, store.get(proposal_id).proposal)
     except (Refused, CRMError) as error:
-        store.finish(proposal_id, "failed", str(error))
+        store.finish(proposal_id, "failed", str(error), actor=actor)
     except Exception:
-        store.finish(proposal_id, "failed", "Unexpected error. See the app's log, then try again.")
+        store.finish(proposal_id, "failed", "Unexpected error. See the app's log, then try again.", actor=actor)
         raise
     else:
-        store.finish(proposal_id, "approved", result)
+        store.finish(proposal_id, "approved", result, actor=actor, account_id=account_id)
 
 
-def reject(store: Store, proposal_id: int, reason: str = "") -> None:
+def reject(store: Store, proposal_id: int, actor: str, reason: str = "") -> None:
     if not store.claim(proposal_id):
         raise NotWaiting
-    store.finish(proposal_id, "rejected", reason)
+    store.finish(proposal_id, "rejected", reason, actor=actor)
 
 
-def _apply(crm: CRM, proposal: Proposal) -> str:
+def _apply(crm: CRM, proposal: Proposal) -> tuple[str, str]:
+    """Return what happened and the account created or changed."""
     if proposal.kind == "create":
         account = _ensure_account(crm, proposal.create, others_allowed=False)
-        return f"Created {account['account_id']}"
+        return f"Created {account['account_id']}", account["account_id"]
     if proposal.kind == "chow_create":
         old = crm.get(proposal.account_id)
         if _already_linked(crm, old, proposal):
-            return f"The CRM already had this change: linked to {old['chow_current_account']}"
+            linked = old["chow_current_account"]
+            return f"The CRM already had this change: linked to {linked}", linked
         _check_unchanged(old, proposal.before)
         account = _ensure_account(crm, proposal.create, others_allowed=True)
         _update(crm, proposal.account_id, {"chow_current_account": account["account_id"]})
-        return f"Created {account['account_id']} and linked the old account to it"
+        return f"Created {account['account_id']} and linked the old account to it", account["account_id"]
 
     current = crm.get(proposal.account_id)
     if not _differences(current, proposal.changes):
-        return "The CRM already had this change"
+        return "The CRM already had this change", proposal.account_id
     _check_unchanged(current, proposal.before)
     if "parent_id" in proposal.changes and needs_chow(current):
         raise Refused("Billing SOP: this account has revenue and unpaid AR, so its parent must not change.")
@@ -59,7 +61,7 @@ def _apply(crm: CRM, proposal: Proposal) -> str:
         if link in proposal.changes and not _is_current(crm.get(proposal.changes[link])):
             raise Refused("The account this points to is no longer in use. Run the pipeline again.")
     _update(crm, proposal.account_id, proposal.changes)
-    return "Saved: " + ", ".join(proposal.changes)
+    return "Saved to the CRM", proposal.account_id
 
 
 def _is_current(account: dict) -> bool:

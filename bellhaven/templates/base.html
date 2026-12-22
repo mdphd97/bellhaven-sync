@@ -1,0 +1,45 @@
+{% macro correction(now, after, is_account=False) -%}
+{% if after -%}
+{% if now %}<del><span class="hidden">was </span>{{ now }}</del> {% endif -%}
+<ins><span class="hidden">{{ "becomes" if now else "set to" }} </span>{% if is_account %}<a href="/crm/{{ after }}" target="_blank" rel="noreferrer">{{ after }}</a>{% else %}{{ after }}{% endif %}</ins>
+{%- else %}{{ now or "None" }}{% endif %}
+{%- endmacro %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{% endblock %} | Bellhaven CRM review</title>
+  <link rel="preload" href="/static/atkinson.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body class="{% block body_class %}{% endblock %}">
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <h1><a href="/">Bellhaven CRM review</a></h1>
+  <search>
+    <form action="/" method="get">
+      <label class="hidden" for="q">Search facilities</label>
+      <input type="search" id="q" name="q" value="{{ place.q if place else '' }}" maxlength="200" placeholder="Name, address, zip, owner or account id" autocomplete="off" autocorrect="off" spellcheck="false">
+      <button type="submit">Search</button>
+    </form>
+  </search>
+  <nav aria-label="Pages">
+    <a href="/" {% if place %}aria-current="page"{% endif %}>Review</a>
+    <a href="/log" {% if not place %}aria-current="page"{% endif %}>Log</a>
+  </nav>
+  {% if reviewer %}
+  <details class="who">
+    <summary>Reviewing as <b>{{ reviewer }}</b></summary>
+    <form method="post" action="/reviewer">
+      <label for="rename">Someone else? Enter your name</label>
+      <input type="text" id="rename" name="name" required maxlength="60" autocomplete="name">
+      <button type="submit">Change name</button>
+    </form>
+  </details>
+  {% endif %}
+</header>
+{% block content %}{% endblock %}
+</body>
+</html>

@@ -37,7 +37,7 @@ def test_second_sync_adds_nothing(store):
 @pytest.mark.parametrize("decision", ["approved", "rejected"])
 def test_decided_items_are_not_proposed_again(store, decision):
     store.sync([proposal()])
-    store.finish(1, decision)
+    store.finish(1, decision, actor="Sam")
     assert store.sync([proposal()])["new"] == 0
     assert statuses(store) == [decision]
     assert store.list(status="pending") == []
@@ -45,7 +45,7 @@ def test_decided_items_are_not_proposed_again(store, decision):
 
 def test_decisions_survive_a_restart(store, tmp_path):
     store.sync([proposal()])
-    store.finish(1, "rejected", "wrong building")
+    store.finish(1, "rejected", "wrong building", actor="Sam")
     [row] = Store(tmp_path / "test.db").list()
     assert (row.status, row.result) == ("rejected", "wrong building")
     assert row.decided_at
@@ -53,7 +53,7 @@ def test_decisions_survive_a_restart(store, tmp_path):
 
 def test_changed_facts_make_a_new_proposal(store):
     store.sync([proposal(name="New")])
-    store.finish(1, "rejected")
+    store.finish(1, "rejected", actor="Sam")
     assert store.sync([proposal(name="Newer")])["new"] == 1
     assert statuses(store) == ["rejected", "pending"]
 
@@ -68,7 +68,7 @@ def test_pending_items_that_no_longer_apply_are_superseded_and_can_return(store)
 
 def test_sync_refreshes_the_snapshot_of_a_waiting_item(store):
     store.sync([proposal()])
-    store.finish(1, "failed", "account changed")
+    store.finish(1, "failed", "account changed", actor="Sam")
     store.sync([replace(proposal(), before={"account_id": "A1", "phone": "new"})])
     [row] = store.list()
     assert row.status == "pending" and row.proposal.before["phone"] == "new"
@@ -82,9 +82,9 @@ def test_claim_works_once(store):
 
 def test_failed_items_can_be_claimed_again_but_decided_ones_cannot(store):
     store.sync([proposal()])
-    store.finish(1, "failed")
+    store.finish(1, "failed", actor="Sam")
     assert store.claim(1) is True
-    store.finish(1, "approved")
+    store.finish(1, "approved", actor="Sam")
     assert store.claim(1) is False
 
 
@@ -105,7 +105,7 @@ def test_interrupted_items_become_retryable(store):
 
 def test_reports_approved_items_the_crm_still_gets_wrong(store):
     store.sync([proposal()])
-    store.finish(1, "approved")
+    store.finish(1, "approved", actor="Sam")
     assert store.sync([proposal()])["reappeared"] == 1
 
 
@@ -115,7 +115,7 @@ def test_unknown_id_is_none(store):
 
 def test_a_failure_message_survives_the_next_daily_run(store):
     store.sync([proposal()])
-    store.finish(1, "failed", "Check the CRM before trying again")
+    store.finish(1, "failed", "Check the CRM before trying again", actor="Sam")
     store.sync([proposal()])
     [row] = store.list()
     assert (row.status, row.result) == ("pending", "Check the CRM before trying again")
@@ -123,6 +123,6 @@ def test_a_failure_message_survives_the_next_daily_run(store):
 
 def test_superseded_items_drop_their_old_error(store):
     store.sync([proposal()])
-    store.finish(1, "failed", "Could not reach the CRM")
+    store.finish(1, "failed", "Could not reach the CRM", actor="Sam")
     store.sync([])
     assert store.get(1).result == ""

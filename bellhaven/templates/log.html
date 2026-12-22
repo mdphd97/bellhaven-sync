@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% from "base.html" import correction %}
+{% block title %}Log{% endblock %}
+{% block body_class %}logbook{% endblock %}
+{% block content %}
+<main id="main">
+  <form class="filters" action="/log" method="get" aria-label="Filter the log">
+    <div><label for="since">From</label><input type="date" id="since" name="since" value="{{ since }}"></div>
+    <div><label for="until">To</label><input type="date" id="until" name="until" value="{{ until }}"></div>
+    <div><label for="who">Who</label>
+      <select id="who" name="who">
+        <option value="">Everyone</option>
+        {% for person in people %}<option {% if person == who %}selected{% endif %}>{{ person }}</option>{% endfor %}
+      </select></div>
+    <button type="submit">Show</button>
+    {% if since or until or who %}<a href="/log">Show everything</a>{% endif %}
+  </form>
+
+  {% if not days %}<p class="empty">No entries{{ " for these filters" if since or until or who }}.</p>{% endif %}
+
+  {% for day, entries in days %}
+  <section class="day" aria-labelledby="d{{ day }}">
+    <h2 id="d{{ day }}"><time datetime="{{ day }}">{{ day.strftime("%A") }} <br>{{ day.strftime("%-d %B %Y") }}</time></h2>
+    <ol>
+      {% for e in entries %}
+      <li class="{{ e.action }}">
+        <time datetime="{{ e.at }}">{{ view.local(e.at).strftime("%H:%M") }}</time>
+        <div>
+          <p><b>{{ e.actor }}</b> {% if e.proposal %}<span class="did">{{ view.ACTIONS[e.action] }}:</span> {{ e.proposal.title }}{% else %}{{ view.ACTIONS[e.action] | lower }}{% endif %}</p>
+          {% if e.detail %}<p class="aside">{{ e.detail }}</p>{% endif %}
+          {% if e.action == "approved" %}
+          {% set made = view.changes(e.proposal) %}
+          {% if e.proposal.create %}
+          <details><summary>New account, {{ made | length }} fields</summary>
+          {% endif %}
+          <dl>{% for c in made %}<dt>{{ c.field }}</dt><dd>{{ correction(c.now, c.after, c.is_account) }}</dd>{% endfor %}</dl>
+          {% if e.proposal.create %}</details>{% endif %}
+          {% endif %}
+          {% if e.proposal and e.account_id %}
+          <p class="links"><a href="/crm/{{ e.account_id }}" target="_blank" rel="noreferrer">Open {{ e.account_id }} in the CRM</a>
+          {% if e.proposal.account_id and e.proposal.account_id != e.account_id %}<a href="/crm/{{ e.proposal.account_id }}" target="_blank" rel="noreferrer">Open the old account</a>{% endif %}</p>
+          {% endif %}
+        </div>
+      </li>
+      {% endfor %}
+    </ol>
+  </section>
+  {% endfor %}
+</main>
+{% endblock %}

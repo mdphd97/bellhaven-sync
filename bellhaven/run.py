@@ -15,17 +15,27 @@ log = logging.getLogger("bellhaven")
 
 
 def run(site: httpx.Client, crm: CRM, store: Store) -> dict[str, int]:
+    try:
+        return _run(site, crm, store)
+    except (ScrapeError, CRMError, MatchError) as error:
+        store.log_run("run_failed", str(error))
+        raise
+
+
+def _run(site: httpx.Client, crm: CRM, store: Store) -> dict[str, int]:
     # Everything is read before the store changes, so a failed run leaves the queue as it was.
     locations = fetch_locations(site)
     accounts = crm.accounts()
     proposals, clean = build_proposals(locations, accounts, crm.contacts())
-    counts = store.sync(proposals)
-    log.info(
-        "%d locations, %d accounts, %d already right. Proposals: %d new, %d still waiting, %d no longer needed",
-        len(locations), len(accounts), len(clean), counts["new"], counts["waiting"], counts["superseded"],
-    )  # fmt: skip
+    counts = store.sync(proposals, clean)
+    summary = (
+        f"{len(locations)} locations, {len(accounts)} accounts, {len(clean)} already right. "
+        f"Proposals: {counts['new']} new, {counts['waiting']} still waiting, {counts['superseded']} no longer needed."
+    )
     if counts["reappeared"]:
-        log.warning("%d approved fixes look undone in the CRM. Someone may have reverted them.", counts["reappeared"])
+        summary += f" {counts['reappeared']} approved fixes look undone in the CRM; someone may have reverted them."
+    store.log_run("run", summary)
+    log.info(summary)
     return counts
 
 

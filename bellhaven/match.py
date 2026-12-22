@@ -415,7 +415,11 @@ def build_proposals(
         if correction:
             proposals.append(correction)
         else:
-            clean.append({"account_id": keep["account_id"], "name": keep["name"], "location": loc.name})
+            clean.append({
+                "account_id": keep["account_id"], "name": keep["name"], "street": keep["billing_street"],
+                "city": keep["billing_city"], "state": keep["billing_state"], "zip": keep["billing_zip"],
+                "parent": _parent_label(keep),
+            })  # fmt: skip
         proposals += extras
     for account in matcher.live:
         listed_as_ours = account["parent_id"] == matcher.parent_id and account["status"] == "Active"

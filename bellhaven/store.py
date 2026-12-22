@@ -1,4 +1,4 @@
-"""Remembers every proposal and what was decided about it."""
+"""Remembers every proposal, what was decided about it, and a log of who did what."""
 
 import json
 import sqlite3
@@ -19,8 +19,26 @@ CREATE TABLE IF NOT EXISTS proposals (
     result TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     decided_at TEXT NOT NULL DEFAULT ''
-)
+);
+CREATE TABLE IF NOT EXISTS already_right (details TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS log (
+    id INTEGER PRIMARY KEY,
+    at TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL
+        CHECK (action IN ('approved', 'rejected', 'failed', 'reopened', 'run', 'run_failed')),
+    detail TEXT NOT NULL DEFAULT '',
+    account_id TEXT NOT NULL DEFAULT '',
+    payload TEXT NOT NULL DEFAULT ''
+);
+CREATE TRIGGER IF NOT EXISTS log_no_edit BEFORE UPDATE ON log
+    BEGIN SELECT RAISE(ABORT, 'the log can only be added to'); END;
+CREATE TRIGGER IF NOT EXISTS log_no_delete BEFORE DELETE ON log
+    BEGIN SELECT RAISE(ABORT, 'the log can only be added to'); END;
 """
+
+DAILY_RUN = "Daily run"
+RESTART = "Review page restart"
 
 
 @dataclass
@@ -31,6 +49,17 @@ class Row:
     result: str
     created_at: str
     decided_at: str
+
+
+@dataclass
+class LogEntry:
+    id: int
+    at: str
+    actor: str
+    action: str
+    detail: str
+    account_id: str  # the account created, or the one changed
+    proposal: Proposal | None  # as it was when the decision was made
 
 
 def _now() -> str:
@@ -52,14 +81,14 @@ class Store:
     def __init__(self, path: str | Path):
         self.path = path
         with closing(self._connect()) as db, db:
-            db.execute(SCHEMA)
+            db.executescript(SCHEMA)
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.path, timeout=30)
         db.row_factory = sqlite3.Row
         return db
 
-    def sync(self, proposals: list[Proposal]) -> dict[str, int]:
+    def sync(self, proposals: list[Proposal], already_right: list[dict] | None = None) -> dict[str, int]:
         """Add new proposals, refresh waiting ones, and never reopen decided ones."""
         counts = {"new": 0, "waiting": 0, "reappeared": 0, "superseded": 0}
         with closing(self._connect()) as db, db:
@@ -87,7 +116,14 @@ class Store:
                         "UPDATE proposals SET status = 'superseded', result = '' WHERE fingerprint = ?", (fingerprint,)
                     )
                     counts["superseded"] += 1
+            db.execute("DELETE FROM already_right")
+            db.executemany("INSERT INTO already_right VALUES (?)", [(json.dumps(c),) for c in already_right or []])
         return counts
+
+    def already_right(self) -> list[dict]:
+        """Accounts the last run found nothing wrong with."""
+        with closing(self._connect()) as db:
+            return [json.loads(r["details"]) for r in db.execute("SELECT details FROM already_right")]
 
     def list(self, status: str | None = None) -> list[Row]:
         with closing(self._connect()) as db:
@@ -108,17 +144,58 @@ class Store:
             )
             return taken.rowcount == 1
 
-    def finish(self, proposal_id: int, status: str, result: str = "") -> None:
+    def finish(self, proposal_id: int, status: str, result: str = "", *, actor: str, account_id: str = "") -> None:
+        """Record the outcome on the proposal and in the log, together."""
         with closing(self._connect()) as db, db:
             db.execute(
                 "UPDATE proposals SET status = ?, result = ?, decided_at = ? WHERE id = ?",
                 (status, result, _now(), proposal_id),
             )
+            self._log_decision(db, proposal_id, status, actor, result, account_id)
+
+    def reopen(self, proposal_id: int, actor: str) -> bool:
+        """Undo a rejection. Approvals cannot be undone here because the CRM already changed."""
+        with closing(self._connect()) as db, db:
+            undone = db.execute(
+                "UPDATE proposals SET status = 'pending', result = '', decided_at = '' "
+                "WHERE id = ? AND status = 'rejected'",
+                (proposal_id,),
+            )
+            if undone.rowcount:
+                self._log_decision(db, proposal_id, "reopened", actor)
+            return undone.rowcount == 1
+
+    @staticmethod
+    def _log_decision(
+        db: sqlite3.Connection, proposal_id: int, action: str, actor: str, detail: str = "", account_id: str = ""
+    ) -> None:
+        payload = db.execute("SELECT payload FROM proposals WHERE id = ?", (proposal_id,)).fetchone()["payload"]
+        account_id = account_id or json.loads(payload)["account_id"] or ""
+        db.execute(
+            "INSERT INTO log (at, actor, action, detail, account_id, payload) VALUES (?, ?, ?, ?, ?, ?)",
+            (_now(), actor, action, detail, account_id, payload),
+        )
+
+    def log_run(self, action: str, detail: str) -> None:
+        with closing(self._connect()) as db, db:
+            db.execute(
+                "INSERT INTO log (at, actor, action, detail) VALUES (?, ?, ?, ?)", (_now(), DAILY_RUN, action, detail)
+            )
+
+    def log(self) -> list[LogEntry]:
+        """Every entry, newest first."""
+        with closing(self._connect()) as db:
+            return [
+                LogEntry(
+                    id=r["id"], at=r["at"], actor=r["actor"], action=r["action"], detail=r["detail"],
+                    account_id=r["account_id"], proposal=Proposal(**json.loads(r["payload"])) if r["payload"] else None,
+                )
+                for r in db.execute("SELECT * FROM log ORDER BY id DESC")
+            ]  # fmt: skip
 
     def recover(self) -> None:
         """Call at startup: anything still 'applying' was cut off by a crash."""
-        with closing(self._connect()) as db, db:
-            db.execute(
-                "UPDATE proposals SET status = 'failed', result = 'Interrupted before it finished. Safe to try again.' "
-                "WHERE status = 'applying'"
-            )
+        with closing(self._connect()) as db:
+            stuck = [r["id"] for r in db.execute("SELECT id FROM proposals WHERE status = 'applying'")]
+        for proposal_id in stuck:
+            self.finish(proposal_id, "failed", "Interrupted before it finished. Safe to try again.", actor=RESTART)
