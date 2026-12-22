@@ -76,28 +76,28 @@ def test_sync_refreshes_the_snapshot_of_a_waiting_item(store):
 
 def test_claim_works_once(store):
     store.sync([proposal()])
-    assert store.claim(1) is True
-    assert store.claim(1) is False
+    assert store.claim(1, "Sam") is True
+    assert store.claim(1, "Sam") is False
 
 
 def test_failed_items_can_be_claimed_again_but_decided_ones_cannot(store):
     store.sync([proposal()])
     store.finish(1, "failed", actor="Sam")
-    assert store.claim(1) is True
+    assert store.claim(1, "Sam") is True
     store.finish(1, "approved", actor="Sam")
-    assert store.claim(1) is False
+    assert store.claim(1, "Sam") is False
 
 
 def test_sync_leaves_an_item_being_applied_alone(store):
     store.sync([proposal()])
-    store.claim(1)
+    store.claim(1, "Sam")
     store.sync([])
     assert statuses(store) == ["applying"]
 
 
 def test_interrupted_items_become_retryable(store):
     store.sync([proposal()])
-    store.claim(1)
+    store.claim(1, "Sam")
     store.recover()
     [row] = store.list()
     assert row.status == "failed" and "interrupted" in row.result.lower()
@@ -126,3 +126,32 @@ def test_superseded_items_drop_their_old_error(store):
     store.finish(1, "failed", "Could not reach the CRM", actor="Sam")
     store.sync([])
     assert store.get(1).result == ""
+
+
+def test_a_rejected_item_is_refreshed_so_undoing_it_is_never_stale(store):
+    store.sync([proposal()])
+    store.finish(1, "rejected", actor="Sam")
+    store.sync([replace(proposal(), before={"account_id": "A1", "phone": "new"})])
+    assert store.get(1).status == "rejected"
+    store.reopen(1, "Sam")
+    assert (store.get(1).status, store.get(1).proposal.before["phone"]) == ("pending", "new")
+
+
+def test_a_decision_made_during_a_sync_is_not_overwritten(store, monkeypatch):
+    """The sync holds the write lock from its first read, so the decision has to wait its turn."""
+    import threading
+
+    store.sync([proposal()])
+    connect, started = store._connect, []
+
+    def slow_connect():
+        db = connect()
+        if not started:
+            started.append(threading.Thread(target=lambda: store.finish(1, "rejected", actor="Bo")))
+            db.set_trace_callback(lambda sql: started[0].start() if sql.startswith("SELECT fingerprint") else None)
+        return db
+
+    monkeypatch.setattr(store, "_connect", slow_connect)
+    store.sync([replace(proposal(), reason="reworded")])
+    started[0].join()
+    assert store.get(1).status == "rejected"

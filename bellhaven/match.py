@@ -57,16 +57,16 @@ class Proposal:
         return hashlib.sha256(key.encode()).hexdigest()
 
 
-def _words(text: str) -> list[str]:
+def words(text: str) -> list[str]:
     return re.sub(r"[^\w\s]", " ", text.replace("&", " and ").replace(".", "").lower()).split()
 
 
 def norm_street(street: str) -> str:
-    return " ".join(STREET_WORDS.get(word, word) for word in _words(street))
+    return " ".join(STREET_WORDS.get(word, word) for word in words(street))
 
 
 def norm_name(name: str) -> str:
-    return " ".join(_words(name))
+    return " ".join(words(name))
 
 
 def needs_chow(account: dict) -> bool:

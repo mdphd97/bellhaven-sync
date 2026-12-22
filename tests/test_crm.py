@@ -81,3 +81,14 @@ def test_stops_if_a_row_repeats_across_pages(accounts):
     shifted = [*accounts[:100], accounts[99], *accounts[101:]]
     with pytest.raises(CRMError, match="more than once"):
         crm(paged(shifted)).accounts()
+
+
+def test_a_lost_write_says_it_may_have_been_saved():
+    def handler(request):
+        raise httpx.ReadTimeout("slow")
+
+    with pytest.raises(CRMError, match="may have been saved"):
+        crm(handler).update("A1", {"name": "x"})
+    with pytest.raises(CRMError) as error:
+        crm(handler).get("A1")
+    assert "may have been saved" not in str(error.value)

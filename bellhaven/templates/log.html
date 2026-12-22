@@ -35,6 +35,7 @@
           {% endif %}
           <dl>{% for c in made %}<dt>{{ c.field }}</dt><dd>{{ correction(c.now, c.after, c.is_account) }}</dd>{% endfor %}</dl>
           {% if e.proposal.create %}</details>{% endif %}
+          {% if e.proposal.kind == "chow_create" %}<dl><dt>Current account on the old account</dt><dd>{{ correction("", e.account_id, True) }}</dd></dl>{% endif %}
           {% endif %}
           {% if e.proposal and e.account_id %}
           <p class="links"><a href="/crm/{{ e.account_id }}" target="_blank" rel="noreferrer">Open {{ e.account_id }} in the CRM</a>

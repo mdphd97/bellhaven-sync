@@ -23,7 +23,8 @@ class CRM:
         try:
             response = self._http.request(method, path, **kwargs)
         except httpx.HTTPError as error:
-            raise CRMError(f"Could not reach the CRM ({type(error).__name__})") from error
+            unsure = "" if method == "GET" else " The change may have been saved; trying again checks first."
+            raise CRMError(f"Could not reach the CRM ({type(error).__name__}).{unsure}") from error
         if response.is_error:
             detail = response.text.replace(self._token, "[token]")[:300]
             raise CRMError(f"CRM refused {method} {path}: {response.status_code} {detail}")

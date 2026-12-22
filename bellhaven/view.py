@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from bellhaven.match import STREET_WORDS, Proposal, norm_street
+from bellhaven.match import Proposal, norm_street, words
 from bellhaven.store import Row
 
 STATUS_LABELS = {
@@ -99,15 +99,18 @@ def sheet(proposal: Proposal) -> list[dict]:
 def _haystack(values: list) -> str:
     text = " ".join(str(v) for v in values if v)
     # Both spellings, so "Ln" finds "Lane" and the other way round.
-    return f"{text} {norm_street(text)}".casefold()
+    return " ".join(words(text)) + " " + norm_street(text)
 
 
 def _found(query: str, haystack: str) -> bool:
-    return all(t in haystack or STREET_WORDS.get(t, t) in haystack for t in query.casefold().split())
+    terms = words(query)
+    return bool(terms) and all(t in haystack or norm_street(t) in haystack for t in terms)
 
 
-def matches(proposal: Proposal, query: str) -> bool:
-    values = [proposal.account_id, *(record(proposal).values())]
+def matches(row: Row, query: str) -> bool:
+    proposal = row.proposal
+    # The result holds the id of an account that approving created.
+    values = [proposal.account_id, row.result, *(record(proposal).values())]
     for e in proposal.evidence:
         values += [e["other"], e["crm"]]
     values += (proposal.create or proposal.changes).values()

@@ -1,9 +1,13 @@
 {% extends "base.html" %}
 {% from "base.html" import correction %}
 {% block title %}{{ "Search" if place.q else view.STATUS_LABELS[place.status] }}{% endblock %}
+{% block skip_to %}{{ "main" if opened else "list" }}{% endblock %}
 {% block body_class %}desk{{ " opened" if opened }}{% endblock %}
 
 {% macro back() %}<input type="hidden" name="status" value="{{ place.status }}"><input type="hidden" name="q" value="{{ place.q }}">{% endmacro %}
+
+{% macro me() %}<input type="hidden" name="acting_as" value="{{ reviewer }}">{% endmacro %}
+{% macro shown(row) %}{{ me() }}<input type="hidden" name="version" value="{{ row.version }}">{% endmacro %}
 
 {% macro approve_all(sure, unsure, what) %}
 {% if sure and reviewer %}
@@ -14,7 +18,7 @@
     <p>Saves {{ sure | length }} {{ "change" if sure | length == 1 else "changes" }} to the CRM, one at a time, and stops if one fails.
       {% if creates %}<mark>{{ creates }} {{ "creates a new account, which" if creates == 1 else "create new accounts, which" }} cannot be deleted.</mark>{% endif %}
       {% if unsure %}{{ unsure }} low-confidence {{ "item is" if unsure == 1 else "items are" }} left for you to decide one by one.{% endif %}</p>
-    {% for r in sure %}<input type="hidden" name="ids" value="{{ r.id }}">{% endfor %}{{ back() }}
+    {% for r in sure %}<input type="hidden" name="items" value="{{ r.id }}:{{ r.version }}">{% endfor %}{{ back() }}{{ me() }}
     <button type="submit" class="primary">Yes, approve {{ sure | length }}</button>
   </form>
 </details>
@@ -22,7 +26,7 @@
 {% endmacro %}
 
 {% block content %}
-<div class="queue">
+<div class="queue" id="list">
   {% if place.q %}
   <p class="searched">Results for <b>{{ place.q }}</b> <a href="/">Clear search</a></p>
   {% else %}
@@ -39,7 +43,7 @@
   <section aria-labelledby="g-{{ group.kind }}">
     <div class="group">
       <h2 id="g-{{ group.kind }}">{{ view.GROUPS[group.kind] }} <b>{{ group.rows | length }}</b></h2>
-      {% if groups | length > 1 %}{{ approve_all(group.sure, group.rows | length - group.sure | length, view.GROUPS[group.kind]) }}{% endif %}
+      {% if groups | length > 1 %}{{ approve_all(group.sure, group.unsure, view.GROUPS[group.kind]) }}{% endif %}
     </div>
     <ul>
       {% for r in group.rows %}
@@ -75,13 +79,19 @@
   <p class="told bad" role="alert"><b>Enter your name first.</b> Nothing was changed.</p>
   {% elif notice == "bad_name" %}
   <p class="told bad" role="alert"><b>That name can't be used.</b> Use up to 60 letters, and not "Daily run".</p>
+  {% elif notice == "name_changed" %}
+  <p class="told bad" role="alert"><b>Nothing was changed.</b> This browser is now reviewing as {{ reviewer }}. If that is you, decide again.</p>
+  {% elif notice == "changed" %}
+  <p class="told bad" role="alert"><b>Nothing was changed.</b> This item changed while you had it open. Look at it again below, then decide.</p>
   {% elif approved is not none %}
   <p class="told {{ 'bad' if done }}" role="{{ 'alert' if done else 'status' }}"><b>Approved {{ approved }}.</b>
+    {% if skipped %}{{ skipped }} {{ "was" if skipped == 1 else "were" }} skipped because {{ "it" if skipped == 1 else "they" }} changed or no longer needed a decision.{% endif %}
     {% if done %}Stopped at {{ view.facility(done.proposal) }}: {{ done.result }} {{ left }} {{ "was" if left == 1 else "were" }} not tried.{% endif %}</p>
   {% elif done %}
   <p class="told {{ 'bad' if done.status == 'failed' }}" role="{{ 'alert' if done.status == 'failed' else 'status' }}">
-    {% if notice == "again" %}<b>Nothing was changed.</b> {{ view.facility(done.proposal) }} {{ "was already decided" if done.status in ("approved", "rejected") else "is not waiting any more" if done.status == "superseded" else "is not a rejected item" }}: {{ view.STATUS_LABELS[done.status] | lower }}.
-    {% elif notice == "reopened" %}<b>{{ view.facility(done.proposal) }} is waiting again.</b>
+    {% if notice == "again" %}<b>Nothing was changed.</b> {{ view.facility(done.proposal) }} {{ "was already decided" if done.status in ("approved", "rejected") else "is not waiting any more" if done.status == "superseded" else "is being saved right now" if done.status == "applying" else "is not a rejected item" }}{% if done.status != "applying" %}: {{ view.STATUS_LABELS[done.status] | lower }}{% endif %}.
+    {% elif notice == "reopened" %}<b>{{ view.facility(done.proposal) }} is {{ "waiting again" if done.status == "pending" else "no longer needed" }}.</b>
+    {% if done.status != "pending" %}The last daily run did not find this problem any more.{% endif %}
     {% else %}<b>{{ view.STATUS_LABELS[done.status] }}:</b> {{ view.facility(done.proposal) }}. {{ done.result }}
     {% if done.status == "approved" and done.proposal.account_id %}<a href="/crm/{{ done.proposal.account_id }}" target="_blank" rel="noreferrer">See it in the CRM</a>{% endif %}
     {% endif %}
@@ -159,8 +169,8 @@
         <p id="name-help">It is saved in the log with each decision you make.</p>
       </form>
     {% elif row.status in ("pending", "failed") %}
-      <form method="post" action="/proposals/{{ row.id }}/approve">{{ back() }}<button type="submit" class="primary">Approve and save to CRM</button></form>
-      <form method="post" action="/proposals/{{ row.id }}/reject" class="reject">{{ back() }}
+      <form method="post" action="/proposals/{{ row.id }}/approve">{{ back() }}{{ shown(row) }}<button type="submit" class="primary">Approve and save to CRM</button></form>
+      <form method="post" action="/proposals/{{ row.id }}/reject" class="reject">{{ back() }}{{ shown(row) }}
         <label for="reason">Reason, if you reject it</label>
         <input type="text" id="reason" name="reason" maxlength="500" autocomplete="off">
         <button type="submit">Reject</button>
@@ -168,7 +178,7 @@
     {% else %}
       <p><b>{{ view.STATUS_LABELS[row.status] }}</b>{% if row.decided_at %} on {{ view.local(row.decided_at).strftime("%-d %B %Y at %H:%M") }}{% endif %}.{% if row.result %} {{ row.result }}{% endif %}</p>
       {% if row.status == "rejected" %}
-      <form method="post" action="/proposals/{{ row.id }}/reopen">{{ back() }}<button type="submit">Move back to waiting</button></form>
+      <form method="post" action="/proposals/{{ row.id }}/reopen">{{ back() }}{{ me() }}<button type="submit">Move back to waiting</button></form>
       {% endif %}
     {% endif %}
     </div>

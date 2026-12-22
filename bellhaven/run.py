@@ -20,6 +20,9 @@ def run(site: httpx.Client, crm: CRM, store: Store) -> dict[str, int]:
     except (ScrapeError, CRMError, MatchError) as error:
         store.log_run("run_failed", str(error))
         raise
+    except Exception as error:
+        store.log_run("run_failed", f"Unexpected error ({type(error).__name__}). Details are in run.log.")
+        raise
 
 
 def _run(site: httpx.Client, crm: CRM, store: Store) -> dict[str, int]:

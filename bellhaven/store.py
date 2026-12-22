@@ -1,5 +1,6 @@
 """Remembers every proposal, what was decided about it, and a log of who did what."""
 
+import hashlib
 import json
 import sqlite3
 from contextlib import closing
@@ -37,13 +38,24 @@ CREATE TRIGGER IF NOT EXISTS log_no_delete BEFORE DELETE ON log
     BEGIN SELECT RAISE(ABORT, 'the log can only be added to'); END;
 """
 
+# Columns added since the first version, so that an existing database keeps working.
+ADDED_COLUMNS = {
+    "claimed_by": "TEXT NOT NULL DEFAULT ''",  # who pressed Approve, in case saving is cut off
+    "applies": "INTEGER NOT NULL DEFAULT 1",  # for rejected items: did the last run still find this?
+}
+
 DAILY_RUN = "Daily run"
 RESTART = "Review page restart"
+
+
+class Changed(Exception):
+    """The proposal is not the one the reviewer was looking at."""
 
 
 @dataclass
 class Row:
     id: int
+    version: str  # changes whenever anything shown to the reviewer changes
     status: str
     proposal: Proposal
     result: str
@@ -66,9 +78,14 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+def _version(payload: str) -> str:
+    return hashlib.sha256(payload.encode()).hexdigest()[:16]
+
+
 def _row(record: sqlite3.Row) -> Row:
     return Row(
         id=record["id"],
+        version=_version(record["payload"]),
         status=record["status"],
         proposal=Proposal(**json.loads(record["payload"])),
         result=record["result"],
@@ -82,6 +99,11 @@ class Store:
         self.path = path
         with closing(self._connect()) as db, db:
             db.executescript(SCHEMA)
+            db.execute("BEGIN IMMEDIATE")
+            existing = {r["name"] for r in db.execute("PRAGMA table_info(proposals)")}
+            for name, kind in ADDED_COLUMNS.items():
+                if name not in existing:
+                    db.execute(f"ALTER TABLE proposals ADD COLUMN {name} {kind}")
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.path, timeout=30)
@@ -92,6 +114,8 @@ class Store:
         """Add new proposals, refresh waiting ones, and never reopen decided ones."""
         counts = {"new": 0, "waiting": 0, "reappeared": 0, "superseded": 0}
         with closing(self._connect()) as db, db:
+            # Take the write lock before reading, so a decision made meanwhile waits instead of being overwritten.
+            db.execute("BEGIN IMMEDIATE")
             known = {r["fingerprint"]: r["status"] for r in db.execute("SELECT fingerprint, status FROM proposals")}
             current = {p.fingerprint: json.dumps(asdict(p)) for p in proposals}
             for fingerprint, payload in current.items():
@@ -108,6 +132,8 @@ class Store:
                         (payload, fingerprint),
                     )
                     counts["waiting"] += 1
+                elif status == "rejected":
+                    db.execute("UPDATE proposals SET payload = ? WHERE fingerprint = ?", (payload, fingerprint))
                 elif status == "approved":
                     counts["reappeared"] += 1
             for fingerprint, status in known.items():
@@ -116,6 +142,9 @@ class Store:
                         "UPDATE proposals SET status = 'superseded', result = '' WHERE fingerprint = ?", (fingerprint,)
                     )
                     counts["superseded"] += 1
+            db.executemany(
+                "UPDATE proposals SET applies = ? WHERE fingerprint = ?", [(f in current, f) for f in known]
+            )
             db.execute("DELETE FROM already_right")
             db.executemany("INSERT INTO already_right VALUES (?)", [(json.dumps(c),) for c in already_right or []])
         return counts
@@ -135,14 +164,22 @@ class Store:
             record = db.execute("SELECT * FROM proposals WHERE id = ?", (proposal_id,)).fetchone()
             return _row(record) if record else None
 
-    def claim(self, proposal_id: int) -> bool:
-        """Take a waiting proposal so that only one request can act on it."""
+    def claim(self, proposal_id: int, actor: str, version: str | None = None) -> bool:
+        """Take a waiting proposal so that only one request can act on it.
+
+        With a version, raises Changed if the proposal is no longer what the reviewer saw.
+        """
         with closing(self._connect()) as db, db:
-            taken = db.execute(
-                "UPDATE proposals SET status = 'applying' WHERE id = ? AND status IN ('pending', 'failed')",
-                (proposal_id,),
-            )
-            return taken.rowcount == 1
+            db.execute("BEGIN IMMEDIATE")
+            record = db.execute(
+                "SELECT payload FROM proposals WHERE id = ? AND status IN ('pending', 'failed')", (proposal_id,)
+            ).fetchone()
+            if not record:
+                return False
+            if version is not None and version != _version(record["payload"]):
+                raise Changed
+            db.execute("UPDATE proposals SET status = 'applying', claimed_by = ? WHERE id = ?", (actor, proposal_id))
+            return True
 
     def finish(self, proposal_id: int, status: str, result: str = "", *, actor: str, account_id: str = "") -> None:
         """Record the outcome on the proposal and in the log, together."""
@@ -154,10 +191,14 @@ class Store:
             self._log_decision(db, proposal_id, status, actor, result, account_id)
 
     def reopen(self, proposal_id: int, actor: str) -> bool:
-        """Undo a rejection. Approvals cannot be undone here because the CRM already changed."""
+        """Undo a rejection. Approvals cannot be undone here because the CRM already changed.
+
+        If the last run no longer found the problem, the item becomes superseded instead of waiting.
+        """
         with closing(self._connect()) as db, db:
             undone = db.execute(
-                "UPDATE proposals SET status = 'pending', result = '', decided_at = '' "
+                "UPDATE proposals SET status = CASE WHEN applies THEN 'pending' ELSE 'superseded' END, "
+                "result = '', decided_at = '' "
                 "WHERE id = ? AND status = 'rejected'",
                 (proposal_id,),
             )
@@ -196,6 +237,7 @@ class Store:
     def recover(self) -> None:
         """Call at startup: anything still 'applying' was cut off by a crash."""
         with closing(self._connect()) as db:
-            stuck = [r["id"] for r in db.execute("SELECT id FROM proposals WHERE status = 'applying'")]
-        for proposal_id in stuck:
-            self.finish(proposal_id, "failed", "Interrupted before it finished. Safe to try again.", actor=RESTART)
+            stuck = list(db.execute("SELECT id, claimed_by FROM proposals WHERE status = 'applying'"))
+        for r in stuck:
+            message = "Interrupted while saving. The CRM may already have this change. Trying again checks first."
+            self.finish(r["id"], "failed", message, actor=r["claimed_by"] or RESTART)

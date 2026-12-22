@@ -1,6 +1,7 @@
 .env
 *.db
 *.db-*
+*.db.lock
 *.log
 .run.lock
 .venv/

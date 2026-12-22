@@ -21,5 +21,6 @@ filterwarnings = ["ignore:Using `httpx` with"]
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",
+    "pytest-xdist>=3.9.0",
     "ruff>=0.17.8",
 ]

@@ -128,3 +128,65 @@ def test_opens_a_database_made_before_the_log_existed(tmp_path):
     db.commit()
     db.close()
     assert Store(path).log() == []
+
+
+def test_a_crash_while_saving_still_names_who_approved(store, item):
+    row = item("Portsmouth")
+    store.claim(row.id, "Ana Ruiz")
+    Store(store.path).recover()
+    entry = store.log()[0]
+    assert (entry.action, entry.actor) == ("failed", "Ana Ruiz")
+    assert "may already have" in entry.detail
+    assert store.get(row.id).status == "failed"
+
+
+def test_a_half_finished_change_of_ownership_names_the_new_account(store, crm, item):
+    row = item("Tiffin")
+    crm.fail_next_update = True
+    approve(store, crm, row.id, "Ana")
+    created = next(a for a in crm.accounts() if a["account_id"].startswith("NEW"))
+    entry = store.log()[0]
+    assert entry.action == "failed" and entry.account_id == created["account_id"]
+    assert f"Created {created['account_id']}" in entry.detail and "not linked" in entry.detail
+
+
+def test_a_save_that_cannot_be_confirmed_says_so(store, crm, item):
+    from bellhaven.crm import CRMError
+
+    row, get, reads = item("Portsmouth"), crm.get, []
+
+    def flaky(account_id):
+        reads.append(account_id)
+        if len(reads) == 3:  # after the check before writing, and the fake CRM's own read
+            raise CRMError("Could not reach the CRM (ReadTimeout)")
+        return get(account_id)
+
+    crm.get = flaky
+    approve(store, crm, row.id, "Ana")
+    assert "could not be confirmed" in store.log()[0].detail
+
+
+def test_unexpected_run_errors_are_logged(store, site, pages, crm):
+    crm.accounts = lambda: 1 / 0
+    with pytest.raises(ZeroDivisionError):
+        run(site(pages), crm, store)
+    assert store.log()[0].action == "run_failed"
+
+
+def test_upgrades_a_database_with_waiting_items(tmp_path, store):
+    """The table as it was before names and versions existed."""
+    path = tmp_path / "old.db"
+    db = sqlite3.connect(path)
+    db.execute(
+        "CREATE TABLE proposals (id INTEGER PRIMARY KEY, fingerprint TEXT NOT NULL UNIQUE, status TEXT NOT NULL,"
+        " payload TEXT NOT NULL, result TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, decided_at TEXT NOT NULL DEFAULT '')"
+    )
+    source = sqlite3.connect(store.path)
+    for r in source.execute("SELECT id, fingerprint, status, payload, result, created_at, decided_at FROM proposals"):
+        db.execute("INSERT INTO proposals VALUES (?, ?, ?, ?, ?, ?, ?)", r)
+    db.commit()
+    db.close()
+    source.close()
+    old = Store(path)
+    Store(path)
+    assert len(old.list("pending")) == 28 and old.claim(1, "Ana") is True

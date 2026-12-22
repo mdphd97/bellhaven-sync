@@ -11,18 +11,30 @@ class NotWaiting(Exception):
     """The proposal was already decided, or another request is acting on it."""
 
 
+class PartlyDone(CRMError):
+    """An account was created, and then something went wrong."""
+
+    def __init__(self, message: str, account_id: str):
+        super().__init__(message)
+        self.account_id = account_id
+
+
 class Refused(Exception):
     """Applying the proposal would be wrong or unsafe now."""
 
 
-def approve(store: Store, crm: CRM, proposal_id: int, actor: str) -> None:
-    """Apply a proposal. Check the stored status and result afterwards: it may have been refused."""
-    if not store.claim(proposal_id):
+def approve(store: Store, crm: CRM, proposal_id: int, actor: str, version: str | None = None) -> None:
+    """Apply a proposal. Check the stored status and result afterwards: it may have been refused.
+
+    Raises NotWaiting, or Changed if `version` is not the one stored.
+    """
+    if not store.claim(proposal_id, actor, version):
         raise NotWaiting
     try:
         result, account_id = _apply(crm, store.get(proposal_id).proposal)
     except (Refused, CRMError) as error:
-        store.finish(proposal_id, "failed", str(error), actor=actor)
+        account_id = getattr(error, "account_id", "")
+        store.finish(proposal_id, "failed", str(error), actor=actor, account_id=account_id)
     except Exception:
         store.finish(proposal_id, "failed", "Unexpected error. See the app's log, then try again.", actor=actor)
         raise
@@ -30,8 +42,8 @@ def approve(store: Store, crm: CRM, proposal_id: int, actor: str) -> None:
         store.finish(proposal_id, "approved", result, actor=actor, account_id=account_id)
 
 
-def reject(store: Store, proposal_id: int, actor: str, reason: str = "") -> None:
-    if not store.claim(proposal_id):
+def reject(store: Store, proposal_id: int, actor: str, reason: str = "", version: str | None = None) -> None:
+    if not store.claim(proposal_id, actor, version):
         raise NotWaiting
     store.finish(proposal_id, "rejected", reason, actor=actor)
 
@@ -48,7 +60,11 @@ def _apply(crm: CRM, proposal: Proposal) -> tuple[str, str]:
             return f"The CRM already had this change: linked to {linked}", linked
         _check_unchanged(old, proposal.before)
         account = _ensure_account(crm, proposal.create, others_allowed=True)
-        _update(crm, proposal.account_id, {"chow_current_account": account["account_id"]})
+        try:
+            _update(crm, proposal.account_id, {"chow_current_account": account["account_id"]})
+        except CRMError as error:
+            message = f"Created {account['account_id']}, but the old account is not linked to it yet. {error}"
+            raise PartlyDone(message, account["account_id"]) from error
         return f"Created {account['account_id']} and linked the old account to it", account["account_id"]
 
     current = crm.get(proposal.account_id)
@@ -88,7 +104,11 @@ def _check_unchanged(current: dict, before: dict) -> None:
 
 def _update(crm: CRM, account_id: str, fields: dict) -> None:
     crm.update(account_id, fields)
-    missing = _differences(crm.get(account_id), fields)
+    try:
+        saved = crm.get(account_id)
+    except CRMError as error:
+        raise CRMError(f"The change was sent but could not be confirmed. {error}") from error
+    missing = _differences(saved, fields)
     if missing:
         raise CRMError(f"The CRM accepted the change but did not save: {', '.join(missing)}")
 
@@ -109,7 +129,10 @@ def _ensure_account(crm: CRM, fields: dict, others_allowed: bool) -> dict:
         if others and not others_allowed:
             raise Refused(f"{others[0]['name']} now exists at this address. Run the pipeline again.")
         crm.create(fields)
-        account = ours()
+        try:
+            account = ours()
+        except CRMError as error:
+            raise CRMError(f"The new account was sent but could not be confirmed. {error}") from error
     if not account:
         raise CRMError("The CRM accepted the new account but it cannot be found. Check the CRM before trying again.")
     missing = _differences(account, fields)

@@ -15,7 +15,7 @@
   <script src="/static/app.js" defer></script>
 </head>
 <body class="{% block body_class %}{% endblock %}">
-<a class="skip" href="#main">Skip to content</a>
+<a class="skip" href="#{% block skip_to %}main{% endblock %}">Skip to content</a>
 <header class="top">
   <h1><a href="/">Bellhaven CRM review</a></h1>
   <search>

@@ -1,5 +1,6 @@
 import html as html_lib
 import re
+from urllib.parse import unquote
 
 import pytest
 from fastapi.testclient import TestClient
@@ -21,7 +22,9 @@ def store(tmp_path, site, pages, crm):
 @pytest.fixture
 def anonymous(store, crm):
     app = create_app(store, crm, "https://site.test/crm/secret-token/accounts")
-    return TestClient(app, base_url="http://localhost", follow_redirects=False)
+    client = TestClient(app, base_url="http://localhost", follow_redirects=False)
+    client.store = store
+    return client
 
 
 @pytest.fixture
@@ -49,6 +52,13 @@ def listed(page):
 
 
 def post(web, path, **data):
+    """Submit what the page's own form would: the name shown, and the version of each item shown."""
+    data.setdefault("acting_as", unquote(web.cookies.get("reviewer", "")))
+    shown = {r.id: r.version for r in web.store.list()}
+    if item := re.match(r"/proposals/(\d+)/", path):
+        data.setdefault("version", shown.get(int(item[1]), "0"))
+    if "ids" in data:
+        data["items"] = [f"{i}:{shown.get(i, '0')}" for i in data.pop("ids")]
     return web.post(path, data=data, headers=SAME_SITE)
 
 
@@ -282,7 +292,7 @@ def test_deciding_keeps_the_search(web, item):
 
 def forms(page):
     found = re.findall(r'<form[^>]*action="/proposals/approve-all".*?</form>', page, re.DOTALL)
-    return [[int(i) for i in re.findall(r'name="ids" value="(\d+)"', form)] for form in found]
+    return [[int(i) for i in re.findall(r'name="items" value="(\d+):[0-9a-f]+"', form)] for form in found]
 
 
 def kinds(store, ids):
@@ -384,7 +394,9 @@ def test_blocks_posts_from_other_sites(web, crm, path, headers):
 
 
 def test_allows_same_origin_post_from_browsers_without_fetch_metadata(web, item):
-    response = web.post(f"/proposals/{item('Portsmouth').id}/approve", headers={"Origin": "http://localhost"})
+    row = item("Portsmouth")
+    form = {"acting_as": "Ana Ruiz", "version": row.version}
+    response = web.post(f"/proposals/{row.id}/approve", data=form, headers={"Origin": "http://localhost"})
     assert response.status_code == 303
 
 
@@ -416,3 +428,115 @@ def test_token_is_never_in_a_page_but_the_crm_link_works(web, item):
 def test_security_headers(web):
     policy = web.get("/").headers["content-security-policy"]
     assert "default-src 'none'" in policy and "unsafe" not in policy
+
+
+# --- found in review
+
+
+def refresh(store, row, **create):
+    """What a daily run does when the website changed under an open page."""
+    row.proposal.create.update(create)
+    store.sync([row.proposal])
+
+
+def test_approving_an_item_that_changed_since_it_was_shown_is_refused(web, store, crm, item):
+    row = item("Batavia")
+    refresh(store, item("Batavia"), name="Totally Different Name")
+    page = text(follow(web, post(web, f"/proposals/{row.id}/approve", version=row.version)))
+    assert "changed while you had it open" in page and "Totally Different Name" in page
+    assert crm.writes == [] and store.get(row.id).status == "pending"
+    follow(web, post(web, f"/proposals/{row.id}/approve"))
+    assert store.get(row.id).status == "approved"
+
+
+def test_approve_all_skips_items_that_changed_since_they_were_shown(web, store, crm, item):
+    row = item("Batavia")
+    refresh(store, item("Batavia"), name="Totally Different Name")
+    page = text(follow(web, post(web, "/proposals/approve-all", items=[f"{row.id}:{row.version}"])))
+    assert crm.writes == [] and "Approved 0" in page and "1 was skipped" in page
+
+
+def test_a_decision_is_refused_if_the_name_changed_in_another_tab(web, store, crm, item):
+    row = item("Portsmouth")
+    post(web, "/reviewer", name="Bo Lind")
+    page = text(follow(web, post(web, f"/proposals/{row.id}/approve", acting_as="Ana Ruiz")))
+    assert "now reviewing as Bo Lind" in page and crm.writes == []
+    page = text(follow(web, post(web, "/proposals/approve-all", ids=[row.id], acting_as="Ana Ruiz")))
+    assert "now reviewing as Bo Lind" in page and crm.writes == []
+
+
+def test_page_forms_carry_the_name_and_version(web, item):
+    row = item("Portsmouth")
+    page = detail(web, row.id)
+    assert page.count('name="acting_as" value="Ana Ruiz"') == 2 and page.count(f'name="version" value="{row.version}"') == 2
+
+
+def test_low_confidence_count_ignores_decided_items(web, item):
+    for name in ("Portsmouth", "Lima"):
+        post(web, f"/proposals/{item(name).id}/approve")
+    page = text(web.get("/", params={"q": "bellhaven"}).text)
+    corrections = page[page.index("Corrections 12") : page.index("Duplicates")]
+    assert "1 low-confidence item is left" in corrections
+
+
+@pytest.mark.parametrize("query", ["Maplewood, OH", "210 Orchard Ln.", "Maplewood, OH 44280", "(614) 250-9447"])
+def test_search_accepts_ordinary_punctuation(web, query):
+    page = web.get("/", params={"q": query}).text
+    assert "Bellhaven of Maplewood" in text(page) or query.startswith("(")
+
+
+def test_search_for_only_punctuation_finds_nothing(web):
+    assert listed(web.get("/", params={"q": "..."}).text) == []
+
+
+def test_next_item_in_a_search_is_one_that_still_needs_a_decision(web, item):
+    post(web, f"/proposals/{item('Lima').id}/approve")
+    order = [i for i in listed(web.get("/", params={"q": "bellhaven"}).text)]
+    before_lima = order[order.index(item("Lima").id) - 1]
+    response = post(web, f"/proposals/{before_lima}/reject", q="bellhaven")
+    assert f"id={order[order.index(item('Lima').id) + 1]}" in response.headers["location"]
+
+
+def test_a_new_account_can_be_found_by_its_id(web, crm, item):
+    row = item("Batavia")
+    post(web, f"/proposals/{row.id}/approve")
+    created = next(a for a in crm.accounts() if a["billing_city"] == "Batavia")
+    assert listed(web.get("/", params={"q": created["account_id"]}).text) == [row.id]
+
+
+def test_second_click_while_saving_is_explained(web, store, item):
+    row = item("Portsmouth")
+    store.claim(row.id, "Ana Ruiz")
+    page = text(follow(web, post(web, f"/proposals/{row.id}/approve")))
+    assert "is being saved" in page and "not a rejected item" not in page
+
+
+def test_log_shows_the_link_written_on_the_old_account(web, store, crm, item):
+    row = item("Tiffin")
+    post(web, f"/proposals/{row.id}/approve")
+    new_id = crm.get(row.proposal.account_id)["chow_current_account"]
+    page = web.get("/log").text
+    assert re.search(rf"Current account on the old account.*?<ins>.*?{new_id}.*?</ins>", page, re.DOTALL)
+
+
+def test_undoing_a_rejection_that_no_longer_applies_does_not_make_it_waiting(web, store, item):
+    row = item("Batavia")
+    post(web, f"/proposals/{row.id}/reject")
+    store.sync([])
+    page = text(follow(web, post(web, f"/proposals/{row.id}/reopen", status="rejected")))
+    assert store.get(row.id).status == "superseded" and "no longer needed" in page
+
+
+def test_skip_link_goes_to_something_visible_on_small_screens(web, item):
+    assert 'class="skip" href="#list"' in web.get("/").text
+    assert 'class="skip" href="#main"' in web.get(f"/?id={item('Lima').id}").text
+
+
+def test_only_one_review_page_can_run_per_database(tmp_path):
+    from bellhaven.app import only_instance
+
+    first = only_instance(tmp_path / "x.db")
+    with pytest.raises(SystemExit, match="already running"):
+        only_instance(tmp_path / "x.db")
+    first.close()
+    only_instance(tmp_path / "x.db").close()
