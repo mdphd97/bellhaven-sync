@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  macOS. Every day at 06:00 in the computer's own time zone. If the Mac is asleep then, it runs on waking.
+  Install: replace the two paths (`command -v uv` prints the first), copy this file to ~/Library/LaunchAgents, then run
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.bellhaven.sync.plist
+  Remove:
+    launchctl bootout gui/$(id -u)/com.bellhaven.sync
+  This only adds proposals for review; it never writes to the CRM.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.bellhaven.sync</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/you/.local/bin/uv</string>
+    <string>run</string><string>--locked</string><string>python</string><string>-m</string><string>bellhaven.run</string>
+  </array>
+  <key>WorkingDirectory</key><string>/path/to/bellhaven-sync</string>
+  <key>StandardOutPath</key><string>/path/to/bellhaven-sync/run.log</string>
+  <key>StandardErrorPath</key><string>/path/to/bellhaven-sync/run.log</string>
+  <key>StartCalendarInterval</key>
+  <dict><key>Hour</key><integer>6</integer><key>Minute</key><integer>0</integer></dict>
+</dict>
+</plist>

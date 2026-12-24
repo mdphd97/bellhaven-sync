@@ -1,4 +1,8 @@
-# Runs every day at 06:00. Install with `crontab -e` and set the path on the first line.
-# flock skips a run if the previous one is still going. This only adds proposals; it never writes to the CRM.
-PROJECT=/path/to/bellhaven-sync
-0 6 * * * cd "$PROJECT" && flock -n .run.lock "$HOME/.local/bin/uv" run python -m bellhaven.run >> run.log 2>&1
+# Linux. Every day at 06:00 in the computer's own time zone.
+# Install: run `crontab -e`, paste these lines and set the two values. `command -v uv` prints the path for UV.
+#
+# cron starts with almost no PATH, which is why uv is named in full. If the previous run is still going, the new
+# one stops by itself. This only adds proposals for review; it never writes to the CRM.
+PROJECT="/path/to/bellhaven-sync"
+UV="/home/you/.local/bin/uv"
+0 6 * * * cd "$PROJECT" && "$UV" run --locked python -m bellhaven.run >> run.log 2>&1
