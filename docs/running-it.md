@@ -42,7 +42,7 @@ It isn't a GitHub Action because a fresh runner would start without the decision
 
 ## Backing up the decisions
 
-The database holds every decision and the log, and it is the reason a rejected item isn't proposed again tomorrow. Always use the same one.
+The database holds every decision and the log, and it is the reason a rejected item isn't proposed again tomorrow. It also keeps every reading of the CRM, about 100 KB a day, because that is how the tool notices that someone moved an account. Always use the same one.
 
 ```bash
 uv run python -m bellhaven.backup                        # copies to bellhaven.db-<time>
@@ -72,6 +72,10 @@ The first time a newer version opens an older database it makes a copy, named `b
 | Port 8000 is in use | Another program has it. Close that one, or change `port=8000` at the end of `app.py` |
 | `The evidence is too old` | Press "Compare again now", or run `bellhaven.run` |
 | `The account changed since this was proposed` | Someone edited it in the CRM. Compare again, and look at the new version |
+| `Tick the box to confirm this first` | The evidence is weak. Check what the item says, tick the box and write down how you know |
 | An item is "Half saved" | Open it and press "Check and finish saving". It looks at the CRM before writing anything |
+| `The link to … is in the CRM, but it is not what was approved` | One of the two accounts changed while the link was being saved. The message says what changed. Correct it in the CRM, then finish the item |
+| `… may be the account an earlier attempt created` | A new account may have been saved before the connection dropped, and somebody has edited it since. Nothing more is created. Compare again, and the tool works from that account |
+| `could be the current account too, and wasn't reviewed` | Another owner's account turned up at the same address. Compare again, then choose between them |
 | `The CRM no longer has it` on an approved item | Someone undid the change. Move it back to waiting to decide again |
 | `written by a newer version of this tool` | Update the code, or restore an older copy of the database |

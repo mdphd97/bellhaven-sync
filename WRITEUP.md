@@ -1,54 +1,51 @@
 # Writeup
 
-## Matching approach
+The CRM should say who runs each Bellhaven community. When it doesn't, Sales calls the wrong owner and Billing can lose track of who owes what. This tool compares the CRM with Bellhaven's website every day and lists what differs. Nothing changes until a person approves it.
 
-We start with the street address, because names are the least reliable field after a sale. "Sunny Acres Retirement Home" shares nothing with "Bellhaven Willow Creek" except where it stands. Then the name, phone and administrator are compared, and each one agrees, contradicts or can't tell. That sets the confidence. A blank is never evidence.
+## Reconciliation of the December 22 CRM Snapshot
 
-The harder rule is what to do with several accounts at one address. One wins only if it has every reason the others have and at least one more. Otherwise the tool asks a person.
+These are the current rules applied to the CRM as it was saved on Dec 22, 2026: 35 communities on the website, 121 accounts in the CRM.
 
-## What the first run found
-
-On Dec 22, 2026 the website listed 34 communities in its directory. A 35th, Findlay, was linked only from the home page. That matches the 35 Bellhaven says it runs. The CRM had 121 accounts.
-
-| Main account of each community | Count | Share of 35 |
+| Main account of each community | Count | Share |
 |---|---:|---:|
 | Correct | 17 | 48.6% |
 | Needs a correction | 11 | 31.4% |
-| Has to be replaced under the billing SOP | 2 | 5.7% |
 | Missing from the CRM | 4 | 11.4% |
+| Has to be replaced under the billing SOP | 2 | 5.7% |
 | Can't be settled from the evidence | 1 | 2.9% |
 
-So 18 of 35 needed something. The CRM also had five duplicates to close, two accounts the website no longer lists, and one that seems to have a new owner. That makes 26 proposals. A community with a correct main account can still have a duplicate, which is why the two counts don't match.
+Eight more items aren't about a main account: five likely duplicates, two accounts the website no longer lists, and one probable new owner. That makes 26 items. The original run that day made 28, because it chose between the three Kettering accounts by itself. Now a person does.
 
-Three old accounts hold $265,250 of past revenue and $21,400 unpaid. That is the amount the SOP keeps in place, not money saved.
+Three of the accounts under review hold $21,400 unpaid. The SOP keeps that debt where it is. It isn't money saved.
 
-The decisions I'd want to talk through:
+## How it decides
 
-- **Tiffin and Marietta** have revenue and unpaid bills under Cedar Trail. The SOP says to keep the old account, open a new one under Bellhaven and link them. Lima, Zanesville and Findlay owe nothing, so they can move directly.
-- **Kettering** has three accounts, and only the address and care type match the website. My first version picked the one with no owner. A missing owner isn't evidence, so now it's a question.
-- **Harborview and Cedar Trail** are the old owners on ten accounts, and all ten are at addresses Bellhaven lists. The About page says Bellhaven took in the whole Harborview group in 2025 and select Cedar Trail communities in 2026. The first counts as evidence for those accounts. The second only explains the old owner, because it doesn't say which ones.
-- **Sandusky** left the website, and Millstone has an account at the same address with the same type of care. A sale is probable, but nothing says so. The SOP doesn't cover a new owner whose account already exists. I propose a link to it, because creating another would add a duplicate.
-- **Alliance and Coldwater** are off the website. That doesn't prove a sale, so they go to review and keep their parent.
-- **Owosso** has two Bellhaven accounts. The phone and administrator point to one. The other has an active Admissions Director, who has to be moved by hand.
-- **Ashtabula** is billed at a PO box. The website only knows the building, so the billing address stays.
+The address finds the candidates. Then the name, phone and administrator each agree, contradict or can't tell. Two that agree with no conflict is high confidence. If only the address matches, confidence is low and the reviewer has to write down what they checked. If an account has both revenue and unpaid bills, it never moves. A new one is opened and the two are linked.
+
+**A hard one: Sandusky.** Bellhaven's account dropped off the website. It has $130,000 of past revenue and $5,200 unpaid.
+
+- For a sale: Millstone has an active account at the same address, with the same type of care.
+- Against: the name and phone differ, and nothing published says it was sold.
+- Next step: confirm with the state's licence records who runs it. If it's Millstone, link the old account to theirs, which avoids a second account. If not, leave it alone.
+
+Bellhaven's About page mentions taking in Harborview and some Cedar Trail communities. That explains some old owners, so reviewers see it. It never raises the confidence.
 
 ## Where it stands
 
-I have approved two changes so far, Portsmouth's zip and a new account for Batavia. Both were read back from the CRM on Dec 22 and are correct. The rest are still waiting for my decision, so the CRM isn't finished yet.
+On Dec 23 the live CRM had 122 accounts, and 24 items were waiting. I have approved two changes, Portsmouth's zip and a new account for Batavia, and both show in the CRM. The rest need my decision, starting with Kettering, so the CRM isn't finished.
 
 ## How I used AI
 
-I used Claude Code to explore the data, plan, and write the code and tests. I reviewed the plan before any code was written, and I make the approval decisions myself. The tool makes no AI calls, so the same data always gives the same proposals.
+Claude Code wrote the code and tests. I reviewed the plan and sent the result back twice with written lists of problems. Three assumptions I challenged:
 
-After the first version worked I went through it again and wrote down what I didn't trust. Claude reproduced each point before fixing it. Three mattered most. Sharing an address was enough to call an account a duplicate with high confidence. Rejecting every proposal made the final check pass. And a new account that was created but not yet linked could be rejected and forgotten. The tests now cover these on made-up records as well as the saved ones, so the rules can't lean on names they have seen.
+- **Same address means duplicate.** Two facilities can share a building, so closing an account on the address alone now needs a stated check.
+- **An announcement is evidence.** I asked for it to count, then took it back, because it gave high confidence to four accounts whose phone numbers disagree with the website.
+- **Rejecting everything means finished.** The final check used to pass. Now rejected differences stay visible.
 
-Then two separate Claude reviewers tried to break the new version, and Claude wrote a simulation of thousands of random days with hand edits and lost connections. Between them they found ways to create a second account, which matters because the CRM can't delete one. Those are fixed and have tests too.
-
-What stays with a person is anything the website can't show: whether a sale happened, which Kettering account is the real one, and where the bills should go.
+Each problem was reproduced with a failing test before it was fixed. The tests use made-up facilities as well as the saved ones, a simulation runs thousands of random days, and separate Claude reviewers tried to break it. The tool itself makes no AI calls.
 
 ## What I'd build next
 
-1. State licensing records as a second source, to confirm who owns a facility. This would settle Kettering and Sandusky.
+1. State licensing records as a second source, to confirm who owns a facility.
 2. Moving contacts, once the CRM's API allows it.
-3. An alert when a daily run fails or a community disappears.
-4. The company's sign-in in place of a typed name, once more than one person reviews.
+3. An alert when a daily run fails or an account changes owner with a balance on it.
