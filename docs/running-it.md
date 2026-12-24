@@ -57,8 +57,8 @@ The first time a newer version opens an older database it makes a copy, named `b
 
 | System | Status |
 |---|---|
-| Linux, Python 3.14 | Tested: the full suite, the review page and a clean checkout |
-| Linux, Windows and macOS, Python 3.12 and 3.14 | Expected to work. [The CI workflow](../.github/workflows/ci.yml) runs the suite on all of them; check its latest result |
+| Linux, Python 3.14 | Tested by hand: the full suite, the review page and a clean checkout |
+| Linux, Windows and macOS, Python 3.12 and 3.14 | Tested: [CI](../.github/workflows/ci.yml) runs the full suite on all of them after every push. The review page hasn't been used by hand on Windows or macOS |
 | WSL 2 | Expected to work, and the fallback if native Windows gives trouble. Keep the project in the Linux file system, not under `/mnt/c` |
 | Python 3.11 or older | Not supported |
 | The database on a network drive or in a synced folder | Not supported, because file locks aren't reliable there |
