@@ -7,6 +7,7 @@ from dataclasses import replace
 import httpx
 from conftest import FakeCRM
 
+from bellhaven.apply import approve
 from bellhaven.config import OPERATOR_PARENT
 from bellhaven.run import run
 from bellhaven.scrape import Location
@@ -119,6 +120,11 @@ class World:
 
     def change(self, which, **fields):
         self.locations = [replace(loc, **fields) if loc.name == which else loc for loc in self.locations]
+
+
+def agree(store, crm, proposal_id, actor="Sam"):
+    """Approve like a reviewer who did the check that was asked for."""
+    approve(store, crm, proposal_id, actor, confirmed=True, reason="Checked by phone")
 
 
 def writes_to(crm, account_id):

@@ -79,7 +79,7 @@ def changes(proposal: Proposal) -> list[dict]:
 
 def sheet(proposal: Proposal) -> list[dict]:
     """The existing account, one row per field, with corrections marked on the CRM's value."""
-    if proposal.kind in ("create", "question"):
+    if proposal.kind == "create" or proposal.options:
         return []
     todo = {c["field"]: c for c in changes(proposal)} if not proposal.create else {}
     rows = []

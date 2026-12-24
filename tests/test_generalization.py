@@ -15,12 +15,13 @@ from builders import (
     US,
     World,
     account,
+    agree,
     contact,
     location,
     matching,
 )
 
-from bellhaven.apply import NotAllowed, approve, choose, defer, reject
+from bellhaven.apply import NotAllowed, choose, defer, reject
 from bellhaven.match import Choice, build_plan
 from bellhaven.report import lines, share, summarize
 from bellhaven.verify import OK, check
@@ -34,7 +35,7 @@ def decide_all(world):
                 choose(world.store, row.id, Choice(row.proposal.options[0]["account_id"], [], "Sam", "First one"))
                 continue
             try:
-                approve(world.store, world.crm, row.id, "Sam", confirmed=True)
+                agree(world.store, world.crm, row.id)
             except NotAllowed:
                 continue
         world.run()
@@ -114,8 +115,8 @@ def test_g01_the_same_evidence_gives_the_same_plan(tmp_path, seed):
     }  # fmt: skip
     none = frozenset()
     assert found == {
-        ("update", "renamed", "high", "medium", False, None, none),
-        ("duplicate", "copy", "medium", "high", False, "kept", none),
+        ("update", "renamed", "medium", "medium", False, None, none),
+        ("duplicate", "copy", "low", "high", False, "kept", none),
         ("chow_create", "sold", "high", "high", False, None, none),
         ("update", "moved", "high", "high", False, None, none),
         ("create", "absent", "high", "high", False, None, none),
@@ -150,7 +151,7 @@ def test_g02_the_balances_decide_the_path(tmp_path, revenue, ar, kind):
     if kind == "question":
         assert row.proposal.options == [] and "both amounts" in row.proposal.reason
         with pytest.raises(NotAllowed):
-            approve(world.store, world.crm, row.id, "Sam")
+            agree(world.store, world.crm, row.id)
         with pytest.raises(NotAllowed):
             choose(world.store, row.id, Choice("H1", [], "Sam", "It is fine"))
         assert world.crm.writes == []
@@ -165,7 +166,7 @@ def test_g02_a_stale_approval_never_does_something_else(tmp_path, then, now):
     world = one(tmp_path, revenue=STATES[then][0], ar=STATES[then][1])
     [row] = world.rows()
     world.crm.rows["H1"].update(lifetime_revenue=STATES[now][0], outstanding_ar=STATES[now][1])
-    approve(world.store, world.crm, row.id, "Sam")
+    agree(world.store, world.crm, row.id)
     if then == now:
         assert world.store.get(row.id).status == "approved"
     else:
@@ -253,15 +254,15 @@ def successor(account_id, owner=RIVAL, **more):
 
 
 @pytest.mark.parametrize("found,kind", [
-    ([], "review"),
+    ([], "question"),
     ([successor("S1")], "chow_link"),
     ([successor("S1"), successor("S2", OTHER)], "question"),
     ([successor("S1", care="Memory Care")], "question"),
     ([successor("S1", care="")], "question"),
-    ([successor("S1", status="Inactive")], "review"),
-    ([successor("S1", duplicate_of_account="S9"), successor("S9", street="1 Else")], "review"),
-    ([successor("S1", "")], "review"),
-    ([successor("S1", "NOBODY")], "review"),
+    ([successor("S1", status="Inactive")], "question"),
+    ([successor("S1", duplicate_of_account="S9"), successor("S9", street="1 Else")], "question"),
+    ([successor("S1", "")], "question"),
+    ([successor("S1", "NOBODY")], "question"),
 ])  # fmt: skip
 def test_g04_a_link_needs_exactly_one_valid_successor(tmp_path, found, kind):
     if found and found[0]["parent_id"] == "NOBODY":
@@ -272,20 +273,22 @@ def test_g04_a_link_needs_exactly_one_valid_successor(tmp_path, found, kind):
         world = left(tmp_path, *found)
     row = world.one(kind)
     assert row.proposal.account_id == "OLD" and "create" not in {r.proposal.kind for r in world.rows()}
-    if kind == "review":
-        assert set(row.proposal.changes) == {"status"}, "no note on an account the SOP protects"
+    if kind == "question":
+        assert row.proposal.changes == {}, "nothing is written to an account the SOP protects, not even a status"
 
 
-@pytest.mark.parametrize("answer,kind", [("S2", "chow_link"), ("", "review")])
+@pytest.mark.parametrize("answer,kind", [("S2", "chow_link"), ("", "question")])
 def test_g04_a_reviewer_can_choose_between_successors(tmp_path, answer, kind):
     world = left(tmp_path, successor("S1"), successor("S2", OTHER))
     choose(world.store, world.one("question").id, Choice(answer, [], "Sam", "Checked the licence"))
     world.run()
     row = world.one(kind)
     if answer:
-        approve(world.store, world.crm, row.id, "Sam")
+        agree(world.store, world.crm, row.id)
         assert world.crm.rows["OLD"]["chow_current_account"] == answer
         assert [w[1] for w in world.crm.writes] == ["OLD"]
+    else:
+        assert row.proposal.options == [] and world.crm.writes == []
 
 
 @pytest.mark.parametrize("ours,expected", [
@@ -349,7 +352,7 @@ def test_g05_days_of_growth_rebranding_loss_and_return(tmp_path):
     world.locations = [loc for loc in everything if loc.name != "Home 7"]
     world.run()
     assert world.store.latest().plan["changes"]["missing"] == ["Home 7"]
-    approve(world.store, world.crm, world.one("review").id, "Sam")
+    agree(world.store, world.crm, world.one("review").id)
     assert world.crm.rows["D07"]["status"] == "Needs Review" and world.crm.rows["D07"]["parent_id"] == US
     assert world.run()["new"] == 0
     world.locations = everything
@@ -357,13 +360,13 @@ def test_g05_days_of_growth_rebranding_loss_and_return(tmp_path):
     assert world.store.latest().plan["changes"]["back"] == ["Home 7"]
     back = world.one("update")
     assert back.proposal.changes["status"] == "Active" and any("No longer listed" in w for w in back.proposal.warnings)
-    approve(world.store, world.crm, back.id, "Sam")
+    agree(world.store, world.crm, back.id)
 
     # It leaves a second time. The same decision was made before, but this is a new event.
     world.locations = [loc for loc in everything if loc.name != "Home 7"]
     world.run()
     again = world.one("review")
-    approve(world.store, world.crm, again.id, "Sam")
+    agree(world.store, world.crm, again.id)
     assert world.crm.rows["D07"]["status"] == "Needs Review"
 
     # Home 21 is sold with money owed, and bought back later: every step of its history stays.
@@ -374,7 +377,7 @@ def test_g05_days_of_growth_rebranding_loss_and_return(tmp_path):
         "parent_name": "Rival Homes (Parent Account)",
     }
     world.run()
-    approve(world.store, world.crm, world.one("chow_link").id, "Sam")
+    agree(world.store, world.crm, world.one("chow_link").id)
     world.crm.rows["NEW OWNER"].update(lifetime_revenue=70, outstanding_ar=7)
     world.locations = [loc for loc in everything if loc.name != "Home 7"]
     world.run()
@@ -502,16 +505,17 @@ def test_g07_totals_add_up_at_any_size(tmp_path, size, per_page):
         Counter({k: v for k, v in s.categories.items() if v}) == expected
         and sum(s.categories.values()) == size == s.facilities
     )
-    assert s.unpaid == f"${owed:,}" and len(s.protected) == expected["new owner"]
-    assert s.total("waiting") == size - expected["correct"]
+    assert str(s.unpaid) == str(s.unpaid_in_review) == f"${owed:,}"
+    assert s.total("pending") == size - expected["correct"]
+    assert len(s.unowned) == expected["new owner"] + expected["missing"] + expected["unresolved"]
     assert len(s.report.verified) == expected["correct"]
     text = "\n".join(lines(s))
-    assert f"{size} communities found" in text and share(expected["correct"], size) in text
+    assert f"website: {size} found" in text and share(expected["correct"], size) in text
     for row in world.rows("pending")[:3]:
         reject(world.store, row.id, "Sam", "Not now")
     after = summarize(world.store, 36)
-    assert after.total("waiting") + after.total("rejected") == size - expected["correct"]
-    assert after.unpaid == f"${owed:,}", "deciding does not change what is owed"
+    assert after.total("pending") + after.decided["rejected"] == size - expected["correct"]
+    assert str(after.unpaid) == f"${owed:,}", "deciding does not change what is owed"
 
 
 def test_g07_empty_failed_and_late(tmp_path):
@@ -539,12 +543,12 @@ def test_g07_every_decision_is_counted_once(tmp_path):
     world.run()
     defer(world.store, world.one("create").id, "Sam", "Later")
     s = summarize(world.store, 36)
-    assert (s.total("waiting"), s.total("deferred")) == (1, 1)
+    assert (s.total("pending"), s.total("deferred")) == (1, 1)
     world.crm.fail_next_update = True
-    approve(world.store, world.crm, world.one("chow_create").id, "Sam")
+    agree(world.store, world.crm, world.one("chow_create").id)
     world.run()
     s = summarize(world.store, 36)
-    assert (s.total("waiting"), s.total("partial"), s.unpaid, len(s.protected)) == (0, 1, "$50", 1)
+    assert (s.total("pending"), s.total("partial"), str(s.unpaid_in_review)) == (0, 1, "$50")
 
 
 def test_g07_billing_activity_is_not_a_result(tmp_path):
@@ -552,8 +556,9 @@ def test_g07_billing_activity_is_not_a_result(tmp_path):
     decide_all(world)
     world.crm.rows["H1"]["outstanding_ar"] = 20
     world.run()
-    [p] = summarize(world.store, 36).protected
-    assert (p.then, p.unpaid) == (50, 20) and p.linked
+    s = summarize(world.store, 36)
+    [done] = s.transitions
+    assert (done.unpaid, done.seen, str(s.unpaid_at_transition), str(s.unpaid)) == (50, True, "$50", "$20")
     result = verify(world)
     assert result.exit_code(strict=True) == OK and any("billing activity" in text for text in result.info)
 

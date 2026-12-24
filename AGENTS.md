@@ -1,12 +1,15 @@
 # Working on this project
 
 - Test first: `uv run pytest -n auto`, then `uv run ruff check .`. Tests use saved or made-up data and never touch the network.
-- `identity.py` and `match.py` stay pure. Only `apply.py` may call `CRM.update` or `CRM.create`, and only for an approved proposal.
+- `identity.py`, `evidence.py`, `ownership.py` and `match.py` stay pure. Only `apply.py` may call `CRM.update` or `CRM.create`, and only for an approved proposal.
 - No rule may name a facility, account, address, person, amount or total from the data. `config.py` holds the operator, the pages and the limits. A test checks this.
 - Comparisons answer True, False or None. None means one side is missing, and it is never evidence. Values this tool wrote are None too.
+- Confidence is decided in `evidence.weigh` and nowhere else. Announcements are context and never change it. Low confidence needs `confirm`, a statement the reviewer ticks and explains; the server checks it.
 - If the evidence can't settle it, make a `question`. Never break a tie by id, list order or a missing parent. An answer is about the accounts that were shown: a new one, or changed facts, means asking again.
 - After changing a rule, run `RANDOM_DAYS=1000 uv run pytest tests/test_random_days.py -n auto`. It invents websites, CRMs, decisions, hand edits and lost connections, and checks every write.
-- Billing SOP: an account with revenue and unpaid AR never changes parent. Keep it as it is, use a new or existing account for the new owner, and set `chow_current_account` on the old one. An unreadable amount is not zero.
+- Billing SOP: an account with revenue and unpaid AR never changes parent. Keep it as it is, use a new or existing account for the new owner, and set `chow_current_account` on the old one. An unreadable amount is not zero. If such an account drops off the website, write nothing to it without a confirmed new owner.
+- After saving a link, and on every retry, `apply._confirm_link` reads both accounts again. Never report a link as done without it.
+- `report.py` keeps three things apart: the CRM now, the open items, and the history. Count each once, and say "unknown" when a value is missing.
 - Notes on corrected accounts carry no date or name, so that the same finding always gives the same proposal. Never add one to an account the SOP protects.
 - `verify.py` must not call `build_plan`: it exists to catch mistakes in those rules. A decision explains only the exact difference it was about.
 - The CRM has no delete. Anything that creates must be safe to retry, and a half-saved change must stay visible until it is finished.

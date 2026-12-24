@@ -9,6 +9,7 @@ from builders import (
     US,
     World,
     account,
+    agree,
     contact,
     location,
     matching,
@@ -114,12 +115,12 @@ def test_t02_copies_stay_open_until_the_kept_account_is_right(tmp_path, decision
         defer(world.store, first.id, "Sam")
     elif decision == "fail":
         world.crm.rows["B1"]["note"] = "changed meanwhile"
-        approve(world.store, world.crm, first.id, "Sam")
+        agree(world.store, world.crm, first.id)
         assert world.store.get(first.id).status == "failed"
     for row in [r for r in world.rows("pending") if r.proposal.kind == "duplicate"]:
         assert not row.routine
         with pytest.raises(NotAllowed, match="depends on"):
-            approve(world.store, world.crm, row.id, "Sam")
+            agree(world.store, world.crm, row.id)
         assert world.store.get(row.id).status == "pending"
     assert world.crm.writes == []
 
@@ -127,10 +128,10 @@ def test_t02_copies_stay_open_until_the_kept_account_is_right(tmp_path, decision
 def test_t02_copies_can_be_closed_once_the_kept_account_is_right(tmp_path):
     world = three_way(tmp_path)
     keep(world, "B1")
-    approve(world.store, world.crm, world.one("update").id, "Sam")
+    agree(world.store, world.crm, world.one("update").id)
     # Without another run in between: what was expected of the kept account is known.
     for row in [r for r in world.rows("pending") if r.proposal.kind == "duplicate"]:
-        approve(world.store, world.crm, row.id, "Sam")
+        agree(world.store, world.crm, row.id)
     for loser in ("B2", "B3"):
         assert (world.crm.rows[loser]["status"], world.crm.rows[loser]["duplicate_of_account"]) == ("Inactive", "B1")
     world.run()
@@ -140,7 +141,7 @@ def test_t02_copies_can_be_closed_once_the_kept_account_is_right(tmp_path):
 def test_t02_an_earlier_approval_does_not_make_the_rest_more_certain(tmp_path):
     world = three_way(tmp_path)
     keep(world, "B1")
-    approve(world.store, world.crm, world.one("update").id, "Sam")
+    agree(world.store, world.crm, world.one("update").id)
     world.run()
     assert {r.proposal.confidence for r in world.rows("pending")} == {"low"}
 
@@ -166,7 +167,7 @@ def test_t03_different_care_at_one_address_is_a_question(tmp_path):
     row = world.one("question")
     assert world.open() == {("question", "Cedar House")} and "care type" in row.proposal.reason
     with pytest.raises(NotAllowed):
-        approve(world.store, world.crm, row.id, "Sam")
+        agree(world.store, world.crm, row.id)
     assert {o["account_id"] for o in row.proposal.options} == {"C1", "C2"}
     keep(world, "C1", separate=["C2"])
     assert world.open() == set() and world.crm.writes == []
@@ -192,7 +193,7 @@ def created(world):
 def test_t04_a_half_saved_change_survives_everything_until_it_is_finished(sold):
     row = sold.one("chow_create")
     sold.crm.fail_next_update = True
-    approve(sold.store, sold.crm, row.id, "Sam")
+    agree(sold.store, sold.crm, row.id)
     half = sold.store.get(row.id)
     assert half.status == "partial" and half.created_id in sold.crm.rows and len(created(sold)) == 1
     with pytest.raises(NotWaiting):
@@ -207,7 +208,7 @@ def test_t04_a_half_saved_change_survives_everything_until_it_is_finished(sold):
     result = report(sold)
     assert result.exit_code() == WRONG and any(f.kind == "half_saved" for f in result.findings)
     sold.crm.rows["E1"]["outstanding_ar"] = 0  # paid in the meantime, which must not leave the new account loose
-    approve(sold.store, sold.crm, row.id, "Sam")
+    agree(sold.store, sold.crm, row.id)
     assert sold.store.get(row.id).status == "approved"
     assert sold.crm.rows["E1"]["chow_current_account"] == half.created_id
     assert len(created(sold)) == 1 and len(writes_to(sold.crm, "E1")) == 1
@@ -225,12 +226,12 @@ def test_t04_a_create_that_got_no_answer_is_looked_up_before_trying_again(sold, 
         raise Unconfirmed("Could not reach the CRM (ReadTimeout).")
 
     sold.crm.create = no_answer
-    approve(sold.store, sold.crm, row.id, "Sam")
+    agree(sold.store, sold.crm, row.id)
     assert sold.store.get(row.id).status == "partial"
     sold.crm.create = create
     sold.run()
     assert sold.store.get(row.id).status == "partial", "the next run must not replace it"
-    approve(sold.store, sold.crm, row.id, "Sam")
+    agree(sold.store, sold.crm, row.id)
     assert sold.store.get(row.id).status == "approved" and len(created(sold)) == 1
 
 
@@ -238,21 +239,21 @@ def test_t04_a_crash_right_after_creating_is_remembered(sold):
     row, update = sold.one("chow_create"), sold.crm.update
     sold.crm.update = lambda *a: (_ for _ in ()).throw(KeyboardInterrupt())
     with pytest.raises(KeyboardInterrupt):
-        approve(sold.store, sold.crm, row.id, "Sam")
+        agree(sold.store, sold.crm, row.id)
     sold.crm.update = update
     sold.store = Store(sold.path)
     sold.store.recover()
     assert sold.store.get(row.id).status == "partial" and sold.store.get(row.id).created_id
-    approve(sold.store, sold.crm, row.id, "Sam")
+    agree(sold.store, sold.crm, row.id)
     assert sold.store.get(row.id).status == "approved" and len(created(sold)) == 1
 
 
 def test_t04_finishing_is_refused_when_the_old_account_was_moved(sold):
     row = sold.one("chow_create")
     sold.crm.fail_next_update = True
-    approve(sold.store, sold.crm, row.id, "Sam")
+    agree(sold.store, sold.crm, row.id)
     sold.crm.rows["E1"]["parent_id"] = OTHER
-    approve(sold.store, sold.crm, row.id, "Sam")
+    agree(sold.store, sold.crm, row.id)
     half = sold.store.get(row.id)
     assert half.status == "partial" and "parent_id" in half.result and writes_to(sold.crm, "E1") == []
 
@@ -273,9 +274,9 @@ def test_t05_a_link_is_refused_when_the_other_account_changed(tmp_path, change):
     ])  # fmt: skip
     world.run()
     row = world.one("chow_link")
-    assert row.proposal.changes == {"chow_current_account": "S2"} and row.proposal.confidence == "medium"
+    assert row.proposal.changes == {"chow_current_account": "S2"} and row.proposal.confidence == "low"
     world.crm.rows["S2"].update(change)
-    approve(world.store, world.crm, row.id, "Sam")
+    agree(world.store, world.crm, row.id)
     after = world.store.get(row.id)
     assert world.crm.writes == [] and after.status == "failed" and "Compare again" in after.result
 
@@ -341,11 +342,11 @@ def test_t07_a_location_that_cannot_be_found_stops_absence_from_meaning_anything
     assert not world.store.latest().complete
     assert world.open() == {("review", "GONE")}, "nothing new is proposed for the one that dropped out"
     with pytest.raises(NotAllowed, match="incomplete"):
-        approve(world.store, world.crm, waiting.id, "Sam")
+        agree(world.store, world.crm, waiting.id)
     assert report(world).exit_code() == 4 and world.crm.writes == []
     world.locations = locations
     world.run()
-    approve(world.store, world.crm, waiting.id, "Sam")
+    agree(world.store, world.crm, waiting.id)
     assert world.crm.rows["GONE"]["status"] == "Needs Review"
 
 
@@ -376,7 +377,7 @@ def test_t09_a_contact_on_a_closed_copy_is_named_and_kept(tmp_path):
     assert row.proposal.account_id == "O2"
     [warning] = row.proposal.warnings
     assert "Bo Diaz (Night Porter)" in warning and "by hand" in warning
-    approve(world.store, world.crm, row.id, "Sam")
+    agree(world.store, world.crm, row.id)
     assert world.crm.contacts() == people
     world.run()
     [follow_up] = summarize(world.store, 36).contacts
@@ -393,7 +394,7 @@ def test_t09_a_contact_added_after_the_review_stops_the_approval(tmp_path):
     world.run()
     world.crm.people.append(contact("P9", "O2", "Di Late"))
     row = world.one("duplicate")
-    approve(world.store, world.crm, row.id, "Sam")
+    agree(world.store, world.crm, row.id)
     assert world.crm.writes == [] and "contacts" in world.store.get(row.id).result
 
 
@@ -420,7 +421,7 @@ def test_t10_a_billing_office_changes_only_after_a_separate_confirmation(tmp_pat
     with pytest.raises(NotAllowed, match="Tick the box"):
         approve(world.store, world.crm, row.id, "Sam")
     assert world.crm.writes == [] and world.store.get(row.id).status == "pending"
-    approve(world.store, world.crm, row.id, "Sam", confirmed=True)
+    agree(world.store, world.crm, row.id)
     saved = world.crm.rows["I1"]
     assert (saved["billing_street"], saved["billing_zip"]) == ("2 Ivy Rd", "44001")
     assert "Billing confirmed" in world.store.get(row.id).result
@@ -453,13 +454,13 @@ def test_a_duplicate_with_unpaid_bills_needs_billing_to_agree(tmp_path):
     row = world.one("duplicate")
     with pytest.raises(NotAllowed, match=r"\$70 unpaid"):
         approve(world.store, world.crm, row.id, "Sam")
-    approve(world.store, world.crm, row.id, "Sam", confirmed=True)
+    agree(world.store, world.crm, row.id)
     assert world.crm.rows["O2"]["status"] == "Inactive"
 
 
 def test_an_approved_change_that_was_undone_is_reported_and_can_be_reconsidered(mixed):
     row = next(r for r in mixed.rows() if r.proposal.account_id == "A2")
-    approve(mixed.store, mixed.crm, row.id, "Sam")
+    agree(mixed.store, mixed.crm, row.id)
     mixed.run()
     assert not mixed.store.get(row.id).drifted and not mixed.store.reopen(row.id, "Sam")
     mixed.crm.rows["A2"]["parent_id"] = RIVAL
@@ -482,7 +483,7 @@ def test_a_change_the_crm_refused_outright_is_a_plain_failure(sold):
         raise CRMError("CRM refused POST accounts: 422")
 
     sold.crm.create = refuse
-    approve(sold.store, sold.crm, row.id, "Sam")
+    agree(sold.store, sold.crm, row.id)
     assert sold.store.get(row.id).status == "failed" and sold.crm.writes == []
 
 
@@ -490,7 +491,7 @@ def test_new_account_is_refused_when_a_lookalike_appeared(sold):
     row = sold.one("chow_create")
     late = account("LATE", "Elm Home", US, "PO Box 3", phone="330-555-0104")
     sold.crm.rows["LATE"] = {**late, "parent_name": ""}
-    approve(sold.store, sold.crm, row.id, "Sam")
+    agree(sold.store, sold.crm, row.id)
     assert sold.crm.writes == [] and "LATE" in sold.store.get(row.id).result
 
 
@@ -509,29 +510,3 @@ def test_two_locations_in_one_building_each_need_their_own_account(tmp_path):
         choose(world.store, row.id, Choice(answer, [], "Sam", "Checked the licence"))
     world.run()
     assert world.open() == {("update", "T1"), ("update", "T2")}, "renamed, and neither closed as a copy of the other"
-
-
-NEWS = "In 2025 we welcomed the Rival Homes family of communities."
-
-
-@pytest.mark.parametrize("care,kind", [("Memory Care", "question"), ("Assisted Living", "question")])
-def test_an_announcement_never_skips_a_question(tmp_path, care, kind):
-    """Only the address matches this other owner's account, and that is still for a person to settle."""
-    loc = location("Oak House", "1 Oak St", phone="(330) 555-0101")
-    other = matching(loc, "R1", RIVAL, name="Elsewhere", phone="(740) 555-0199", care=care)
-    world = World(tmp_path, [loc], [other], about=NEWS)
-    world.run()
-    assert world.one(kind).proposal.confidence == "low"
-
-
-def test_an_announcement_says_nothing_about_a_shared_building(tmp_path):
-    """The website lists two communities here, so another account can belong to either."""
-    first, second = location("Twin North", "8 Twin Rd"), location("Twin South", "8 Twin Rd")
-    accounts = [matching(first, "T1"), matching(second, "T2"), account("T3", "Twin Old", RIVAL, "8 Twin Rd")]
-    world = World(tmp_path, [first, second], accounts, about=NEWS)
-    world.run()
-    for row, answer in zip(world.rows("pending"), ("T1", "T2"), strict=True):
-        others = [o["account_id"] for o in row.proposal.options if o["account_id"] not in (answer, "T3")]
-        choose(world.store, row.id, Choice(answer, others, "Sam", "Checked the licence"))
-    world.run()
-    assert {r.proposal.confidence for r in world.rows("pending")} <= {"low", "medium"}

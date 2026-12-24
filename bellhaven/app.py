@@ -34,13 +34,15 @@ from bellhaven.apply import (
 from bellhaven.config import Limits, limits, settings
 from bellhaven.crm import CRM
 from bellhaven.match import Choice
-from bellhaven.report import CATEGORIES, KINDS, share, summarize
+from bellhaven.report import CATEGORIES, KINDS, SEEN, STATES, share, summarize
 from bellhaven.run import PROBLEMS, refresh, run
 from bellhaven.store import DAILY_RUN, OPEN, RESTART, RETRYABLE, Changed, Row, Store
 
 log = logging.getLogger("bellhaven")
 HERE = Path(__file__).parent
-Status = Literal["pending", "partial", "failed", "deferred", "approved", "rejected", "answered", "superseded"]
+Status = Literal[
+    "pending", "applying", "partial", "failed", "deferred", "approved", "rejected", "answered", "superseded"
+]
 Kind = Literal["", "question", "update", "address", "duplicate", "chow_create", "chow_link", "create", "review"]
 Notice = Literal[
     "", "again", "changed", "reopened", "need_name", "bad_name", "name_changed",
@@ -148,7 +150,7 @@ def create_app(
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.mount("/static", StaticFiles(directory=HERE / "static"))
     templates = Jinja2Templates(directory=HERE / "templates")
-    templates.env.globals.update(view=view, share=share, CATEGORIES=CATEGORIES, KINDS=KINDS)
+    templates.env.globals.update(view=view, share=share, CATEGORIES=CATEGORIES, KINDS=KINDS, STATES=STATES, SEEN=SEEN)
 
     @app.middleware("http")
     async def protect(request: Request, call_next):
@@ -301,10 +303,11 @@ def create_app(
         decider: Deciding,
         version: Annotated[str, Form()] = "",
         confirmed: Annotated[bool, Form()] = False,
+        reason: Annotated[str, Form(max_length=500)] = "",
     ):
         action = partial(
             approve, store, crm, proposal_id, decider.name, version,
-            confirmed=confirmed, max_hours=limit.max_evidence_hours,
+            confirmed=confirmed, reason=reason, max_hours=limit.max_evidence_hours,
         )  # fmt: skip
         return decide(proposal_id, place, decider, action)
 

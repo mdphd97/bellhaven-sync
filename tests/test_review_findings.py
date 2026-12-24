@@ -1,9 +1,9 @@
 """Ways the rewritten rules could still go wrong, found by an independent review. Each one failed before it was fixed."""
 
 import pytest
-from builders import OTHER, RIVAL, US, World, account, location, matching
+from builders import OTHER, RIVAL, US, World, account, agree, location, matching
 
-from bellhaven.apply import approve, choose, defer, reject
+from bellhaven.apply import choose, defer, reject
 from bellhaven.match import Choice
 from bellhaven.verify import OK, WRONG, check
 
@@ -30,7 +30,7 @@ def answer(world, account_id, *separate):
 
 
 def yes(world, row):
-    approve(world.store, world.crm, row.id, "Sam")
+    agree(world.store, world.crm, row.id)
     return world.store.get(row.id)
 
 
@@ -175,7 +175,7 @@ def test_a_protected_move_is_still_caught(world, by_hand):
     w.crm.rows["E1"].update(parent_id=US)
     if not by_hand:
         w.run()
-    assert any(f.kind == "sop" for f in verify(w).of("open"))
+    assert any(f.kind == "sop" and f.state != "accepted" for f in verify(w).findings)
 
 
 def test_a_change_that_is_needed_again_is_proposed_again(world):

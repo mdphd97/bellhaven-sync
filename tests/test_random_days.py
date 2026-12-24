@@ -16,12 +16,13 @@ from builders import (
     RIVAL,
     US,
     World,
+    agree,
     contact,
     location,
     matching,
 )
 
-from bellhaven.apply import NotAllowed, NotWaiting, approve, choose, defer, reject
+from bellhaven.apply import NotAllowed, NotWaiting, choose, defer, reject
 from bellhaven.crm import Unconfirmed
 from bellhaven.match import Choice
 from bellhaven.verify import check
@@ -80,6 +81,8 @@ class Watched:
                 )
         if "duplicate_of_account" in fields:
             assert rows[fields["duplicate_of_account"]]["parent_id"] == US and fields["status"] == "Inactive"
+        if not (number(revenue) and number(unpaid)) or (revenue > 0 and unpaid > 0):
+            assert fields.get("status") != "Needs Review", "flagged an account whose balance is or may be protected"
         assert not {"lifetime_revenue", "outstanding_ar", "phone", "care_type"} & set(fields), "changed what it may not"
         return self.maybe_lose(lambda: self.update(account_id, fields))
 
@@ -109,14 +112,16 @@ def decide(world, rng, row, willing=0.75):
             options = [o["account_id"] for o in row.proposal.options if o["pickable"]] + (
                 [""] if row.proposal.allow_none else []
             )
-            if options and rng.random() < willing:
+            if not options and willing == 1:
+                reject(store, row.id, "Sam", "Looked into it, and it stays as it is")
+            elif options and rng.random() < willing:
                 answer = rng.choice(options)
                 others = [o for o in options if o not in (answer, "")]
                 choose(store, row.id, Choice(answer, [o for o in others if rng.random() < 0.3], "Sam", "Looked it up"))
             else:
                 defer(store, row.id, "Sam")
         elif rng.random() < willing or row.status == "partial":
-            approve(store, world.crm, row.id, "Sam", confirmed=True)
+            agree(store, world.crm, row.id)
         else:
             rng.choice([reject, defer])(store, row.id, "Sam", "Not now")
     except (NotAllowed, NotWaiting):
@@ -202,7 +207,12 @@ def test_random_days(tmp_path, seed):
     for _ in range(25):
         world.run()
         for row in world.rows():
-            if row.status in ("rejected", "deferred") or row.drifted:
+            left_alone = row.proposal.kind == "question" and not row.proposal.options and not row.proposal.allow_none
+            if (
+                row.status == "deferred"
+                or row.drifted
+                or (row.status == "rejected" and (row.new_evidence or not left_alone))
+            ):
                 world.store.reopen(row.id, "Sam")
         world.run()
         waiting = [r for r in world.rows() if r.status in ("pending", "failed", "partial")]

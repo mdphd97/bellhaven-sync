@@ -9,9 +9,10 @@ import httpx
 from bellhaven import lock
 from bellhaven.config import Limits, limits, settings
 from bellhaven.crm import CRM, CRMError
-from bellhaven.match import MatchError, build_plan
+from bellhaven.match import MatchError, Proposal, build_plan, usd
 from bellhaven.scrape import ScrapeError, Site, fetch_site, judge
 from bellhaven.store import DAILY_RUN, Store, now
+from bellhaven.verify import OwnerChange, ownership_changes
 
 log = logging.getLogger("bellhaven")
 
@@ -39,6 +40,30 @@ def refresh(crm: CRM, store: Store) -> None:
         _compare(crm, store, seen.site, seen.site_at, refreshed=True)
 
 
+def _owner_question(change: OwnerChange, account: dict) -> Proposal:
+    """Someone moved an account that may have had a protected balance. Only a person can find out if that was right."""
+    return Proposal(
+        kind="question",
+        title=f"{change.name}: did it move with bills unpaid?",
+        reason=f"{change.text} This tool did not move it. Ask billing whether the balance was paid before the move. If it "
+        "was, or the move was agreed, leave it and say so. If not, it has to be put right in the CRM.",
+        evidence=[
+            {"field": "Parent", "other": change.old or "None", "crm": change.new or "None", "agrees": False},
+            {"field": "Last seen", "other": change.seen[:10], "crm": change.found[:10], "agrees": None},
+            {"field": "Unpaid", "other": usd(change.unpaid), "crm": usd(account["outstanding_ar"]), "agrees": None},
+        ],
+        against="Before the move",
+        account_id=change.account_id,
+        before=account,
+        confidence="low",
+        basis="A person has to decide this one.",
+        facts={"website": {}, "accounts": {}},  # a later payment doesn't change what happened
+        place={
+            "key": change.key, "name": change.name, "city": account["billing_city"], "state": account["billing_state"],
+        },
+    )  # fmt: skip
+
+
 def _logged(store: Store, actor: str, work) -> dict[str, int]:
     try:
         return work()
@@ -60,6 +85,9 @@ def _compare(
         site.locations, accounts, contacts, complete=site.complete, news=site.news,
         choices=store.choices(), wrote=store.wrote(), declined=store.declined(), made=store.made(),
     )  # fmt: skip
+    present = {a["account_id"]: a for a in accounts}
+    moves = ownership_changes([*store.observations(), (read_at, accounts)])
+    plan.proposals += [_owner_question(m, present[m.account_id]) for m in moves if m.account_id in present]
     counts = store.sync(plan, read_at)
     changes = store.save_snapshot(site, site_at, accounts, contacts, plan, read_at=read_at, refreshed=refreshed)
     if refreshed:

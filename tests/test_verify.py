@@ -1,6 +1,7 @@
 import pytest
+from builders import agree
 
-from bellhaven.apply import approve, choose, reject
+from bellhaven.apply import choose, reject
 from bellhaven.match import Choice, build_plan
 from bellhaven.run import run
 from bellhaven.store import Store
@@ -33,7 +34,7 @@ def finished(store, crm, site, pages):
     choose(store, question.id, Choice(question.proposal.options[0]["account_id"], [], "Sam", "Checked by phone"))
     run(site(pages), crm, store)
     for row in store.list("pending"):
-        approve(store, crm, row.id, "Sam")
+        agree(store, crm, row.id)
     return store
 
 
@@ -132,7 +133,7 @@ def test_moving_an_account_the_sop_protects_is_a_problem(finished, crm, verify):
     old = next(r.proposal for r in finished.list() if r.proposal.kind == "chow_create")
     crm.rows[old.account_id]["parent_id"] = old.create["parent_id"]
     problems = texts(verify(finished).of("open"))
-    assert any("Billing SOP" in p and old.account_id in p for p in problems), problems
+    assert any("SOP violation" in p and old.account_id in p for p in problems), problems
 
 
 def test_payments_on_a_protected_account_are_not_a_problem(finished, crm, verify):
@@ -155,7 +156,7 @@ def test_the_newest_decision_on_an_account_counts(finished, crm, reading, named,
     for listed in (reading.locations, fewer):
         finished.sync(build_plan(listed, crm.accounts(), crm.contacts()))
         [row] = finished.list("pending")
-        approve(finished, crm, row.id, "Sam")
+        agree(finished, crm, row.id)
     assert named("Bellhaven of Saline")["status"] == "Needs Review"
     assert verify(finished, replace(reading, locations=fewer)).findings == []
 

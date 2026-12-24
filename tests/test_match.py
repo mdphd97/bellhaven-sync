@@ -4,7 +4,7 @@ from dataclasses import replace
 import pytest
 
 from bellhaven.identity import billing, norm_street
-from bellhaven.match import Choice, MatchError, build_plan, whole_group_joined
+from bellhaven.match import Choice, MatchError, build_plan
 
 BELLHAVEN = "0015QAPLGS3FVYEEEM"
 SANDUSKY, MILLSTONE_SANDUSKY = "001SXSF4ELF0Z2LGDM", "0017JP8Z1UQ763BVK3"
@@ -290,7 +290,7 @@ def test_listed_facility_whose_account_is_not_active_is_reactivated(run, find, s
 def test_unlisted_account_is_not_linked_to_an_inactive_one(run, find):
     find("Millstone Care of Sandusky")["status"] = "Inactive"
     [p] = for_account(run()[0], SANDUSKY)
-    assert p.kind == "review"
+    assert (p.kind, p.options, p.changes) == ("question", [], {}), "its balance is protected, so nothing is written"
 
 
 def test_two_possible_new_owners_are_a_question(run, find, accounts):
@@ -381,70 +381,33 @@ def test_adding_the_note_does_not_reopen_past_decisions(run):
 def test_only_respelled_names_and_a_confirmed_zip_are_routine(run):
     assert {p.before["name"] for p in run()[0] if p.routine} == {
         "Bellhaven Rehab and Nursing of Grove City",
-        "Arbors at Bellhaven Dayton",
-        "Bellhaven Health Care Center of Ashland",
         "Bellhaven of Portsmouth",
-    }
+    }, "Arbors and Ashland have another phone in the CRM, so they are looked at one by one"
 
 
 def test_confidence_says_what_agrees_and_what_does_not(run, find):
     [p] = for_account(run()[0], find("Sunny Acres Retirement Home")["account_id"])
-    assert p.confidence == "medium" and "name and phone contradict" in p.basis and "administrator" in p.basis
+    assert (
+        p.confidence == "low"
+        and "same facility" in p.confirm
+        and "name and phone contradict" in p.basis
+        and "administrator" in p.basis
+    )
 
 
-@pytest.mark.parametrize(
-    "text,whole",
-    [
-        ("In 2025 we welcomed the Rival Homes family of communities, and in 2026 select ones from Other Care.", True),
-        ("We acquired the entire Rival Homes portfolio.", True),
-        ("All of Rival Homes joined us this spring.", True),
-        ("In 2026 we grew with select communities joining us from Rival Homes.", False),
-        ("We welcomed several of the Rival Homes family of communities.", False),
-        ("We welcomed Rival Homes to the Bellhaven family.", False),
-        ("The Rival Homes family will join us next year.", False),
-        ("Our Dayton community was acquired by the Rival Homes family.", False),
-        ("We sold two buildings to the Rival Homes family.", False),
-        ("We welcomed the Rival family of communities.", False),
-    ],
-)
-def test_only_a_plain_statement_counts_as_the_whole_group(text, whole):
-    assert whole_group_joined(text, "Rival Homes") is whole
-
-
-def test_an_announced_takeover_supports_the_accounts_of_that_owner(run, find, reading):
-    """It raises confidence and changes nothing else: not the action, the risk, or what can be approved in bulk."""
+def test_announcements_are_context_and_change_nothing(run, reading):
+    """For a day, a takeover of a whole group raised the confidence. It explains an old owner; it identifies nothing."""
     before = {p.fingerprint: p for p in run()[0]}
     after = {p.fingerprint: p for p in run(news=reading.news)[0]}
     assert before.keys() == after.keys()
-    raised = {after[f].before["name"] for f in after if after[f].confidence != before[f].confidence}
-    assert raised == {
-        "Bellhaven Crossings of Lima",
-        "Harborview Nursing & Rehab of Port Clinton",
-        "Harborview Shores of Erie",
-        "Monroe Gardens Care Center",
-    }
     for f, p in after.items():
-        assert (p.kind, p.changes, p.create, p.risk, p.routine) == (
-            before[f].kind, before[f].changes, before[f].create, before[f].risk, before[f].routine,
+        assert (p.confidence, p.basis, p.changes, p.confirm) == (
+            before[f].confidence, before[f].basis, before[f].changes, before[f].confirm,
         )  # fmt: skip
-        if p.before and p.before["name"] in raised:
-            assert p.confidence == "high" and "Harborview Care Group joined" in p.basis
-            assert "separate facility" not in p.basis and "support, not proof" in p.context[0]["scope"]
-
-
-def test_select_communities_support_a_sale_without_raising_confidence(run, find, reading):
-    [p] = for_account(run(news=reading.news)[0], find("Cedar Trail of Zanesville")["account_id"])
-    assert p.confidence == "medium" and "supports a change of owner" in p.context[0]["scope"]
-
-
-def test_an_announcement_that_names_both_owners_cannot_choose(kettering, run, reading):
-    question = next(p for p in run(news=reading.news)[0] if p.kind == "question")
-    assert question.fingerprint == kettering[0].fingerprint and "can't choose" in question.context[0]["scope"]
-
-
-def test_an_announcement_that_names_the_facility_says_so(run, find, reading):
-    [findlay] = for_account(run(news=reading.news)[0], find("Bellhaven Meadows of Findlay")["account_id"])
-    assert findlay.context[0]["scope"] == "Names this facility."
+    scopes = {p.place["name"]: p.context[0]["scope"] for p in after.values() if p.context}
+    assert scopes["Bellhaven Crossings of Lima"].startswith("Inconclusive. Names Harborview Care Group")
+    assert "Cedar Trail Communities and Harborview Care Group" in scopes["Bellhaven of Kettering"]
+    assert scopes["Bellhaven Meadows of Findlay"] == "Names this facility. Context only."
 
 
 def test_fingerprints_from_before_the_rules_were_rewritten_still_count(run):

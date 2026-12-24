@@ -40,10 +40,11 @@
       {% for key, label in CATEGORIES.items() if s.categories[key] %}<li class="{{ key | replace(' ', '-') }}"><a href="/results#{{ key | replace(' ', '-') }}"><b>{{ s.categories[key] }}</b> {{ label }}</a></li>{% endfor %}
     </ul>
   </div>
-  <p class="also"><span><b>{{ s.snapshot.accounts | length }}</b> CRM accounts</span>
-    <span><b>{{ s.total("waiting") }}</b> proposals waiting</span>
-    <span><b>{{ s.unpaid }}</b> unpaid on <b>{{ s.protected | length }}</b> protected {{ "account" if s.protected | length == 1 else "accounts" }}</span>
-    <span>Compared {{ view.when(s.snapshot.crm_at) }}</span></p>
+  <p class="also"><span><b>{{ s.report.verified | length }} of {{ s.facilities }}</b> verified</span>
+    {% for state, label in STATES.items() if s.total(state) or state == "pending" %}<span><b>{{ s.total(state) }}</b> {{ label | lower }}</span>{% endfor %}
+    {% if s.new_evidence %}<span><mark>{{ s.new_evidence }} with new evidence</mark></span>{% endif %}
+    <span><b>{{ s.unpaid_in_review }}</b> unpaid under ownership review</span>
+    <span>CRM read {{ view.when(s.snapshot.crm_at) }}</span></p>
   {% endif %}
   {% if can_compare %}{{ compare() }}{% endif %}
 </section>
@@ -161,7 +162,7 @@
       {% if p.kind in ("chow_create", "chow_link") %}<mark>Billing SOP applies: the old account is kept</mark>
       {% elif "parent_id" in p.changes %}<span>Billing SOP checked, safe to move</span>{% endif %}
       {% if p.account_id %}<a href="/crm/{{ p.account_id }}" target="_blank" rel="noreferrer">Open {{ p.account_id }} in the CRM</a>{% endif %}
-      {% if p.target %}<a href="/crm/{{ p.target.account_id }}" target="_blank" rel="noreferrer">Open the {{ "kept" if p.kind == "duplicate" else "current" }} account</a>{% endif %}
+      {% if p.target %}<a href="/crm/{{ p.target.account_id }}" target="_blank" rel="noreferrer">Open {{ "the kept account" if p.kind == "duplicate" else p.target.name }}</a>{% endif %}
       {% if row.created_id %}<a href="/crm/{{ row.created_id }}" target="_blank" rel="noreferrer">Open the new account</a>{% endif %}
     </p>
     {% if p.basis and p.kind != "question" %}<p class="aside">{{ p.basis }}</p>{% endif %}
@@ -187,7 +188,7 @@
       <tbody>
         {% if answering %}
         <tr class="pick"><th scope="row">Your answer</th><td>{% if p.allow_none %}<label><input type="radio" form="answer" name="account" value="" required> {{ "None of these, flag it for review" if p.before else "None of these, create a new account" }}</label>{% endif %}</td>
-          {% for o in p.options %}<td>{% if o.pickable is not defined or o.pickable %}<label><input type="radio" form="answer" name="account" value="{{ o.account_id }}" required> {{ "Link to this account" if p.before else "Keep this account" }}</label>{% else %}<p>The billing SOP keeps this one with its old owner.</p>{% endif %}
+          {% for o in p.options %}<td>{% if o.pickable is not defined or o.pickable %}<label><input type="radio" form="answer" name="account" value="{{ o.account_id }}" required> {{ "Link to this account" if p.before else "Keep this account" }}</label>{% else %}<p>{{ "Its care type is different. Correct that first if it is wrong." if p.before else "The billing SOP keeps this one with its old owner." }}</p>{% endif %}
             {% if not p.before %}<label><input type="checkbox" form="answer" name="separate" value="{{ o.account_id }}"> It is a separate facility</label>{% endif %}</td>{% endfor %}</tr>
         {% endif %}
         {% for line in p.options[0].rows %}{% set n = loop.index0 %}
@@ -244,7 +245,7 @@
       {% for c in p.context %}<blockquote><p>{{ c.text }}</p><footer>{{ "Home page" if c.source == "/" else c.source[1:] | capitalize ~ " page" }}{% if c.period %}, {{ c.period }}{% endif %}. {{ c.scope }}</footer></blockquote>{% endfor %}</div>
     {% endif %}
 
-    <div class="decide">
+    <div class="decide{{ ' after-reading' if p.confirm }}">
     {% if (row.status in ("pending", "failed", "partial", "rejected", "deferred", "answered") or row.drifted) and not reviewer %}
       <form method="post" action="/reviewer" class="ask">
         <label for="name">Your name</label>
@@ -268,7 +269,9 @@
     {% elif row.status in ("pending", "failed") %}
       {% if p.kind != "question" %}
       <form method="post" action="/proposals/{{ row.id }}/approve" class="yes">{{ back() }}{{ shown(row) }}
-        {% if p.confirm %}<label><input type="checkbox" name="confirmed" value="true" required> {{ p.confirm }}</label>{% endif %}
+        {% if p.confirm %}<label><input type="checkbox" name="confirmed" value="true" required> {{ p.confirm }}</label>
+        <label for="checked">What you checked</label>
+        <input type="text" id="checked" name="reason" required minlength="3" maxlength="500" autocomplete="off">{% endif %}
         <button type="submit" class="primary" {% if stop %}disabled{% endif %}>Approve and save to CRM</button></form>
       {% endif %}
       <form method="post" action="/proposals/{{ row.id }}/reject" class="reject">{{ back() }}{{ shown(row) }}

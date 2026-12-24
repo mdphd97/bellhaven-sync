@@ -59,6 +59,8 @@ def post(web, path, **data):
     shown = {r.id: r.version for r in web.store.list()}
     if item := re.match(r"/proposals/(\d+)/", path):
         data.setdefault("version", shown.get(int(item[1]), "0"))
+    if path.endswith("/approve"):
+        data = {"confirmed": "true", "reason": "Checked by phone", **data}
     if "ids" in data:
         data["items"] = [f"{i}:{shown.get(i, '0')}" for i in data.pop("ids")]
     return web.post(path, data=data, headers=SAME_SITE)
@@ -88,7 +90,7 @@ def test_record_shows_corrections_marked_on_the_crm_value(web, item):
         "$0",
         "Matches",
         "Corrected",
-        "High confidence",
+        "Medium confidence",
         "phone and administrator contradict",
     ):
         assert expected in text(page), expected
@@ -328,21 +330,20 @@ def test_only_routine_fixes_can_be_approved_together(web, store):
     """It used to offer everything that wasn't low confidence, including new accounts and moves."""
     [items] = forms(web.get("/").text)
     assert {store.get(i).proposal.before["name"] for i in items} == {
-        "Bellhaven Rehab and Nursing of Grove City", "Arbors at Bellhaven Dayton",
-        "Bellhaven Health Care Center of Ashland", "Bellhaven of Portsmouth",
+        "Bellhaven Rehab and Nursing of Grove City", "Bellhaven of Portsmouth",
     }  # fmt: skip
 
 
 def test_approve_all_says_how_many_are_left_out(web, store, crm):
     before = web.get("/").text
-    assert "Approve 4 routine fixes" in text(before) and "22 items are left out" in text(before)
-    assert "Approved 4" in follow(web, post(web, "/proposals/approve-all", ids=forms(before)[0]))
-    assert len(store.list("pending")) == 22 and len(crm.writes) == 4
+    assert "Approve 2 routine fixes" in text(before) and "24 items are left out" in text(before)
+    assert "Approved 2" in follow(web, post(web, "/proposals/approve-all", ids=forms(before)[0]))
+    assert len(store.list("pending")) == 24 and len(crm.writes) == 2
 
 
 @pytest.mark.parametrize("title", [
     "Move Bellhaven Crossings of Lima", "Create Bellhaven of Batavia", "Bellhaven of Tiffin", "Sandusky", "Owosso",
-    "Flag Bellhaven of Coldwater", "Kettering", "Riverbend", "Sycamore",
+    "Flag Bellhaven of Coldwater", "Kettering", "Riverbend", "Sycamore", "Arbors",
 ])  # fmt: skip
 def test_approve_all_refuses_anything_else_even_if_asked(web, store, crm, item, title):
     row = item(title)
@@ -367,7 +368,7 @@ def test_approve_all_stops_at_the_first_failure(web, store, crm):
     [ids] = forms(web.get("/").text)
     crm.fail_next_update = True
     page = text(follow(web, post(web, "/proposals/approve-all", ids=ids)))
-    assert "Approved 0" in page and "3 were not tried" in page and "Could not reach the CRM" in page
+    assert "Approved 0" in page and "1 was not tried" in page and "Could not reach the CRM" in page
     assert (len(store.list("partial")), len(store.list("pending")), crm.writes) == (1, 25, [])
 
 
@@ -514,7 +515,7 @@ def test_page_forms_carry_the_name_and_version(web, item):
 def test_left_out_count_ignores_decided_items(web, item):
     for name in ("Lima", "Tiffin"):
         post(web, f"/proposals/{item(name).id}/approve")
-    assert "20 items are left out" in text(web.get("/").text)
+    assert "22 items are left out" in text(web.get("/").text)
 
 
 @pytest.mark.parametrize("query", ["Maplewood, OH", "210 Orchard Ln.", "Maplewood, OH 44280", "(614) 250-9447"])
@@ -726,9 +727,9 @@ def test_the_summary_counts_every_community_once(web):
     assert numbers(page) == {"correct": "17", "correction": "11", "new-owner": "2", "missing": "4", "unresolved": "1"}
     for expected in (
         "35 communities",
-        "121 CRM accounts",
-        "26 proposals waiting",
-        "$21,400 unpaid on 3 protected accounts",
+        "13 of 35 verified",
+        "26 waiting",
+        "$21,400 unpaid under ownership review",
     ):
         assert expected in text(page), expected
 
@@ -737,10 +738,11 @@ def test_the_summary_follows_each_decision(web, item):
     post(web, f"/proposals/{item('Batavia').id}/approve")
     page = web.get("/").text
     assert numbers(page)["missing"] == "3" and numbers(page)["correct"] == "18"
-    assert "122 CRM accounts" in text(page) and "25 proposals waiting" in text(page)
+    assert "14 of 35 verified" in text(page) and "25 waiting" in text(page)
     post(web, f"/proposals/{item('Tiffin').id}/reject", reason="Not sure")
     page = text(web.get("/").text)
-    assert "24 proposals waiting" in page and "$21,400 unpaid on 3 protected" in page, "rejecting protects nothing less"
+    assert "24 waiting" in page
+    assert "$21,400 unpaid under ownership review" in page, "Tiffin is still under the wrong owner"
 
 
 def test_the_results_page_adds_up(web, store, item):
@@ -752,8 +754,12 @@ def test_the_results_page_adds_up(web, store, item):
     # 18 main accounts are correct, but four of those communities still have a second account in use.
     assert "14 of 35 communities (40.0%)" in shown and re.search(r"Correct\s+18\s+51.4%\s+17", shown)
     assert re.search(r"Total\s+35\s+100.0%\s+35", shown)
-    assert re.search(r"Missing from the CRM\s+3 waiting, Missing from the CRM\s+1 approved", shown)
-    for expected in ("34 in the directory and 1 only on other pages", "Bellhaven of Coldwater", "$21,400"):
+    assert re.search(r"Missing from the CRM\s+3 Waiting, Missing from the CRM\s+0\s+0\s+0\s+0", shown)
+    for expected in (
+        "34 in the directory and 1 only on other pages", "Bellhaven of Coldwater", "23 waiting, 1 deferred",
+        "1 approved, 1 rejected, 0 questions answered", "Confirmed in the CRM", "9 still need a correct owner",
+        "under review (10) $21,400",
+    ):  # fmt: skip
         assert expected in shown, expected
     for link in re.findall(r'href="(/\?status=[^"]+)"', page):
         assert listed(web.get(html_lib.unescape(link)).text), link
@@ -763,8 +769,11 @@ def test_results_match_the_command_line(web, store):
     from bellhaven.report import lines, summarize
 
     printed = "\n".join(lines(summarize(store, 36)))
-    assert "35 communities found, the website says 35" in printed and "3, with $21,400 unpaid" in printed
-    assert re.search(r"Total\s+26\s+0\s+0", printed)
+    assert "35 found, the website says 35" in printed and "under ownership review: $21,400" in printed
+    assert re.search(r"Total\s+26\s+0\s+0\s+0\s+0", printed)
+    shown = text(web.get("/results").text)
+    for number in ("13 of 35", "$67,400", "$21,400", "10 still need"):
+        assert number.replace("10 still need", "correct owner in the CRM: 10") in printed and number in shown, number
 
 
 def test_before_the_first_run(tmp_path, crm):
@@ -781,11 +790,11 @@ def test_before_the_first_run(tmp_path, crm):
 def test_comparing_from_the_page(web, store, crm, pages):
     crm.rows["001CF3LDWVRGL09P4F"]["billing_zip"] = "45662"
     page = text(follow(web, post(web, "/compare")))
-    assert "Compared." in page and "25 proposals waiting" in page and crm.writes == []
+    assert "Compared." in page and "25 waiting" in page and crm.writes == []
     assert (store.log()[0].actor, store.log()[0].action) == ("Ana Ruiz", "run")
     del pages["/communities"]
     page = text(follow(web, post(web, "/compare")))
-    assert "Could not compare" in page and "comparison failed" in page and "25 proposals waiting" in page
+    assert "Could not compare" in page and "comparison failed" in page and "25 waiting" in page
 
 
 def test_a_long_name_does_not_break_the_page(web, store, item):

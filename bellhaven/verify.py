@@ -7,11 +7,13 @@ Two answers, because they are different questions: is the work finished, and is 
 
 import argparse
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 
 import httpx
 
-from bellhaven.config import OPERATOR_PARENT, PARENT_SUFFIX, limits, settings
+from bellhaven.config import OPERATOR_PARENT, PARENT_SUFFIX, Limits, limits, settings
 from bellhaven.crm import CRM, CRMError
 from bellhaven.identity import (
     LINKS,
@@ -30,7 +32,7 @@ from bellhaven.identity import (
 )
 from bellhaven.match import MatchError, facility_keys, usd
 from bellhaven.scrape import Location, ScrapeError, Site, fetch_site, judge
-from bellhaven.store import UNFINISHED, Row, Store
+from bellhaven.store import UNFINISHED, Row, Store, now
 
 CHANGED_BY_OTHERS = {"lifetime_revenue", "outstanding_ar", "parent_name", "updated_at"}
 FIELDS = {"name": "name", "parent_id": "parent", "status": "status", "billing_city": "city",
@@ -48,7 +50,7 @@ EXIT_CODES = {
 
 @dataclass
 class Finding:
-    kind: str  # missing, copies, field, unlisted, link, sop, undone or half_saved
+    kind: str  # missing, copies, field, unlisted, link, sop, sop_possible, undone or half_saved
     text: str
     account_id: str = ""
     facility: str = ""
@@ -101,7 +103,10 @@ def check(site: Site, accounts: list[dict], contacts: list[dict], store: Store) 
     correct = _against_site(report, site.locations, accounts, contacts, store, owners[0])
     _links(report, accounts)
     _decisions(report, accounts, store, correct)
-    _billing(report, accounts, store)
+    changes = ownership_changes([*store.observations(), (now(), accounts)])
+    for c in changes:
+        kind = "sop" if c.state == "confirmed" else "sop_possible"
+        report.findings.append(Finding(kind, c.text, c.account_id, c.key, "parent_id"))
     for row in rows:
         title = row.proposal.title
         if row.status == "partial":
@@ -185,9 +190,14 @@ def _against_site(
         report.findings += [
             Finding("unlisted", f"{a['name']} ({a['account_id']}): active under Bellhaven but not on the website", a["account_id"])
             for a in in_use
-            if a["parent_id"] == owner and a["status"] == "Active" and a["account_id"] not in belongs
+            if a["parent_id"] == owner and _open_case(a) and a["account_id"] not in belongs
         ]  # fmt: skip
     return belongs
+
+
+def _open_case(account: dict) -> bool:
+    """In use, or waiting for a review while it has a balance that the SOP keeps in place."""
+    return account["status"] == "Active" or (account["status"] == "Needs Review" and billing(account) != "clear")
 
 
 def _expected(loc: Location, account: dict, owner: str) -> dict[str, str]:
@@ -300,25 +310,73 @@ def _decisions(report: Report, accounts: list[dict], store: Store, belongs: dict
                     )
 
 
-def _billing(report: Report, accounts: list[dict], store: Store) -> None:
-    """No account that had revenue and unpaid AR may have changed parent, whoever changed it."""
-    was: dict[str, tuple[str, str]] = {}
-    if baseline := store.baseline():
-        was |= {
-            a["account_id"]: (a["parent_id"], a["name"])
-            for a in map(tidy, baseline.accounts)
-            if billing(a) == "protected"
-        }
-    for row in store.list():
-        before = row.proposal.before
-        if before and billing(before) == "protected":
-            was.setdefault(row.proposal.account_id, (before["parent_id"], before["name"]))
-    for a in accounts:
-        parent, name = was.get(a["account_id"], (a["parent_id"], ""))
-        # What counts is what it owed when it was last seen under its old parent: once paid, it may move.
-        if parent != a["parent_id"] and store.last_billing(a["account_id"], parent) != "clear":
-            text = f"{name} ({a['account_id']}): Billing SOP: its parent changed although it had revenue and unpaid AR"
-            report.findings.append(Finding("sop", text, a["account_id"], field="parent_id"))
+@dataclass
+class OwnerChange:
+    """An account that had, or may have had, a protected balance when it moved to another parent."""
+
+    account_id: str
+    name: str
+    old: str  # parents, by name
+    new: str
+    seen: str  # when it was last read under the old parent
+    found: str  # when it was first read under the new one
+    revenue: object
+    unpaid: object
+    state: str  # confirmed, possible or unknown
+
+    @property
+    def key(self) -> str:
+        return f"owner|{self.account_id}|{self.found}"
+
+    @property
+    def text(self) -> str:
+        what = {
+            "confirmed": "SOP violation: it moved with the same unpaid balance before and after.",
+            "possible": "Possible SOP violation: it had an unpaid balance when last seen, and nothing shows it was paid first.",
+            "unknown": "Possible SOP violation: its balance just before the move is not known.",
+        }[self.state]
+        return (
+            f"{self.name} ({self.account_id}): {what} From {self.old or 'no parent'} (last seen {self.seen[:10]}, "
+            f"{usd(self.revenue)} revenue, {usd(self.unpaid)} unpaid) to {self.new or 'no parent'} (found {self.found[:10]})."
+        )
+
+
+def ownership_changes(
+    observations: Iterable[tuple[str, list[dict]]], max_gap_hours: float = Limits.max_evidence_hours
+) -> list[OwnerChange]:
+    """Compare every reading of the CRM with the one before, for all accounts, and return each move that needs a look.
+
+    A move is fine if the last reading before it showed that nothing was protected.
+    """
+    last: dict[str, dict] = {}  # the account as last read, and when
+    known: dict[str, dict] = {}  # the last readable amounts under the same parent
+    found = []
+    for at, accounts in observations:
+        for a in accounts:
+            account_id, now = a["account_id"], {**a, "at": at}
+            before = last.get(account_id)
+            if before and before["parent_id"] != a["parent_id"]:
+                amounts = known.pop(account_id, {"lifetime_revenue": None, "outstanding_ar": None})
+                gap = datetime.fromisoformat(at) - datetime.fromisoformat(before["at"])
+                was = billing(before)
+                if was == "protected":
+                    same = billing(a) == "protected" and a["outstanding_ar"] == before["outstanding_ar"]
+                    state = "confirmed" if same else "possible"
+                elif was == "unknown" or (gap > timedelta(hours=max_gap_hours) and before["lifetime_revenue"] > 0):
+                    state = "unknown"  # unreadable, or nobody looked for long enough that a bill could have come up
+                else:
+                    state = ""
+                if state:
+                    found.append(
+                        OwnerChange(
+                            account_id, before["name"], before["parent_name"], a["parent_name"], before["at"], at,
+                            amounts["lifetime_revenue"], amounts["outstanding_ar"], state,
+                        )
+                    )  # fmt: skip
+            last[account_id] = now
+            if billing(a) != "unknown":
+                known[account_id] = now
+    return found
 
 
 # --- Which differences someone already decided on -----------------------------------------------------------------
@@ -327,6 +385,8 @@ def _billing(report: Report, accounts: list[dict], store: Store) -> None:
 def _covers(row: Row, finding: Finding, rows: list[Row]) -> bool:
     """Whether a proposal is about exactly this difference. Being about the same account is not enough."""
     p = row.proposal
+    if p.place.get("key", "").startswith("owner|") and not finding.kind.startswith("sop"):
+        return False  # about how an account moved, and nothing else
     same_place = p.place.get("key", "").split("|billing|")[0] == finding.facility != ""
     match finding.kind:
         case "field" if p.kind == "update":
@@ -352,8 +412,8 @@ def _covers(row: Row, finding: Finding, rows: list[Row]) -> bool:
             return same_place and p.kind in ("question", "duplicate", "chow_create", "update", "chow_link")
         case "unlisted":
             return p.account_id == finding.account_id and p.kind in ("review", "chow_link", "question")
-        case "undone":
-            return False
+        case "sop" | "sop_possible":
+            return p.kind == "question" and p.place.get("key") == finding.facility
     return False
 
 

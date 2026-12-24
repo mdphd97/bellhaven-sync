@@ -6,12 +6,13 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from bellhaven.identity import billing
+from bellhaven.identity import tidy
 from bellhaven.match import Choice, Plan, Proposal, facility_keys, fact_changes
 from bellhaven.scrape import Location, Site
 
@@ -75,7 +76,6 @@ CREATE TRIGGER IF NOT EXISTS log_no_delete BEFORE DELETE ON log
 
 DAILY_RUN = "Daily run"
 RESTART = "Review page restart"
-KEEP_SNAPSHOTS = 30  # besides the first one, which stays as the baseline
 
 OPEN = ("pending", "failed")  # can be approved, rejected or deferred
 RETRYABLE = (*OPEN, "partial")  # can be approved
@@ -337,7 +337,6 @@ class Store:
             if refreshed and latest:
                 changes = latest.plan["changes"]  # the website was not read again
                 changes["ambiguous"] = [f["name"] for f in plan.facilities if f["category"] == "unresolved"]
-                db.execute("DELETE FROM snapshots WHERE refreshed AND id <> (SELECT min(id) FROM snapshots)")
             else:
                 changes = _facility_changes(self.last_complete(), site, plan, seen)
                 changes["first"] = not latest
@@ -358,12 +357,6 @@ class Store:
                 "ON CONFLICT (key) DO UPDATE SET name = excluded.name, last_at = excluded.last_at",
                 [(f["key"], f["name"], at, at) for f in plan.facilities],
             )
-            db.execute(
-                "DELETE FROM snapshots WHERE id NOT IN (SELECT id FROM snapshots ORDER BY id DESC LIMIT ?) "
-                "AND id <> (SELECT min(id) FROM snapshots) "
-                "AND id <> COALESCE((SELECT max(id) FROM snapshots WHERE complete), 0)",
-                (KEEP_SNAPSHOTS,),
-            )
         return changes
 
     def _one_snapshot(self, which: str) -> Snapshot | None:
@@ -377,14 +370,17 @@ class Store:
     def baseline(self) -> Snapshot | None:
         return self._one_snapshot("ORDER BY id")
 
-    def last_billing(self, account_id: str, parent_id: str) -> str:
-        """The billing state of an account when a run last saw it under this parent, or an empty string."""
+    def observations(self) -> Iterator[tuple[str, list[dict]]]:
+        """Every reading of the CRM, oldest first, as (when, accounts).
+
+        shortcut: all are kept, about 100 KB a day. If the pages get slow after years of runs, move old ones to a history table.
+        """
         with closing(self._connect()) as db:
-            for r in db.execute("SELECT accounts FROM snapshots ORDER BY id DESC"):
-                for a in json.loads(r["accounts"]):
-                    if a["account_id"] == account_id and a["parent_id"] == parent_id:
-                        return billing(a)
-        return ""
+            text, accounts = "", []
+            for r in db.execute("SELECT crm_at, accounts FROM snapshots ORDER BY id"):
+                if r["accounts"] != text:  # most days nothing changed
+                    text, accounts = r["accounts"], [tidy(a) for a in json.loads(r["accounts"])]
+                yield r["crm_at"], accounts
 
     def last_complete(self) -> Snapshot | None:
         return self._one_snapshot("WHERE complete ORDER BY id DESC")

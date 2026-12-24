@@ -137,13 +137,15 @@ def same_address(account: dict, street: str, city: str, state: str, zip_code: st
     return bool(mine) and mine == norm_street(street) and same_area(account, city, state, zip_code)
 
 
-def billing(account: dict) -> Billing:
-    """The billing SOP's test: revenue history AND unpaid AR means the account must not change parent.
+def is_amount(value: object) -> bool:
+    """A usable balance. Missing, negative or not a number proves nothing, so it is never read as zero."""
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
 
-    An amount that is missing, negative or not a number proves nothing, so it is never read as zero.
-    """
+
+def billing(account: dict) -> Billing:
+    """The billing SOP's test: revenue history AND unpaid AR means the account must not change parent."""
     amounts = [account.get("lifetime_revenue"), account.get("outstanding_ar")]
-    if any(isinstance(x, bool) or not isinstance(x, int | float) or not math.isfinite(x) or x < 0 for x in amounts):
+    if not all(is_amount(x) for x in amounts):
         return "unknown"
     return "protected" if all(x > 0 for x in amounts) else "clear"
 
