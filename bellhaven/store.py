@@ -1,5 +1,8 @@
 """Remembers every proposal, what was decided about it, what each run saw, and a log of who did what."""
 
+# Before Python 3.14, Store.list would otherwise hide the built-in list from the type hints after it.
+from __future__ import annotations
+
 import hashlib
 import json
 import sqlite3
