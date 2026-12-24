@@ -26,23 +26,33 @@ The address finds the candidates. Then the name, phone and administrator each ag
 
 - For a sale: Millstone has an active account at the same address, with the same type of care.
 - Against: the name and phone differ, and nothing published says it was sold.
-- Next step: confirm with the state's licence records who runs it. If it's Millstone, link the old account to theirs, which avoids a second account. If not, leave it alone.
+- Next step: confirm with the state's licence records who runs it. If it's Millstone, link the old account to theirs, which avoids a second account. Until then I've rejected the link.
 
 Bellhaven's About page mentions taking in Harborview and some Cedar Trail communities. That explains some old owners, so reviewers see it. It never raises the confidence.
 
 ## Where it stands
 
-On Dec 23 the live CRM had 122 accounts, and 24 items were waiting. I have approved two changes, Portsmouth's zip and a new account for Batavia, and both show in the CRM. The rest need my decision, starting with Kettering, so the CRM isn't finished.
+The CRM is corrected. On Dec 24, all 35 communities have one correct, active account under Bellhaven. On Dec 22 it was 13, because four of the 17 correct ones also had a duplicate.
+
+I approved 27 changes, rejected one, and chose which Kettering account to keep. That created six accounts, closed seven duplicates and corrected six owners. Total unpaid is still $67,400, so no debt was lost. Comparing again proposes nothing new.
+
+Three things are left open on purpose:
+
+- **Sandusky** stays as it was. I rejected the link, because I couldn't confirm the sale.
+- **Alliance and Coldwater** are marked "Needs Review". They aren't on the website, and nothing says why.
+- **One contact** is still on Owosso's closed account. The CRM's API can't move contacts, so someone has to do it by hand.
 
 ## How I used AI
 
-Claude Code wrote the code and tests. I reviewed the plan and sent the result back twice with written lists of problems. Three assumptions I challenged:
+I kept building and critique apart on purpose. Claude Code built the tool, and ChatGPT critiqued it. The two never communicated with each other. I passed each critique to Claude myself, so the model that wrote the code wasn't the only one judging it.
+
+ChatGPT's critiques went back to Claude as two written lists of problems. They changed three assumptions:
 
 - **Same address means duplicate.** Two facilities can share a building, so closing an account on the address alone now needs a stated check.
-- **An announcement is evidence.** I asked for it to count, then took it back, because it gave high confidence to four accounts whose phone numbers disagree with the website.
+- **An announcement is evidence.** For a while it was, and it gave high confidence to four accounts whose phone numbers disagree with the website. Now it's only shown as context.
 - **Rejecting everything means finished.** The final check used to pass. Now rejected differences stay visible.
 
-Each problem was reproduced with a failing test before it was fixed. The tests use made-up facilities as well as the saved ones, a simulation runs thousands of random days, and separate Claude reviewers tried to break it. The tool itself makes no AI calls.
+Claude reproduced each problem with a failing test before fixing it. The tests use made-up facilities as well as the saved ones, a simulation runs thousands of random days, and separate Claude reviewers tried to break it. The tool itself makes no AI calls, and I made every approval and rejection in the CRM myself.
 
 ## What I'd build next
 
