@@ -85,7 +85,7 @@ def _with_money(
     care = {o["account_id"]: same_text(o["care_type"], account["care_type"]) for o in others}
     likely = others[0] if len(others) == 1 and care[others[0]["account_id"]] else None
     other = chosen or likely
-    gone = f"This facility is no longer on the Bellhaven website, and it has {money(account)}."
+    gone = f"This facility isn't on the Bellhaven website, and it has {money(account)}."
     if readable and other:
         owner = parent_label(other)
         confidence, basis = weigh(

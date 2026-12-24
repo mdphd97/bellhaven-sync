@@ -22,7 +22,7 @@ Three of the accounts under review hold $21,400 unpaid. The SOP keeps that debt 
 
 The address finds the candidates. Then the name, phone and administrator each agree, contradict or can't tell. Two that agree with no conflict is high confidence. If only the address matches, confidence is low and the reviewer has to write down what they checked. If an account has both revenue and unpaid bills, it never moves. A new one is opened and the two are linked.
 
-**A hard one: Sandusky.** Bellhaven's account dropped off the website. It has $130,000 of past revenue and $5,200 unpaid.
+**A hard one: Sandusky.** The CRM has it under Bellhaven, but Bellhaven's website doesn't list it. The account has $130,000 of past revenue and $5,200 unpaid.
 
 - For a sale: Millstone has an active account at the same address, with the same type of care.
 - Against: the name and phone differ, and nothing published says it was sold.

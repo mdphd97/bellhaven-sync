@@ -158,6 +158,8 @@ def test_a_probable_successor_needs_a_confirmed_owner(probable):
     assert (
         row.proposal.confidence == "low" and "probable" in row.proposal.reason and "second one" in row.proposal.reason
     )
+    # Nobody has seen the facility on the website before, so the text can't say that it used to be there.
+    assert row.proposal.reason.startswith("This facility isn't on the Bellhaven website, and it has ")
     assert row.proposal.confirm == "I confirmed that Rival Homes runs this facility now."
     with pytest.raises(NotAllowed):
         approve(w.store, w.crm, row.id, "Sam", reason="Sure")
