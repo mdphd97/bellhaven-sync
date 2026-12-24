@@ -1,15 +1,17 @@
 """The review pages. They run on this computer only."""
 
-import fcntl
 import logging
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
+from functools import partial
 from itertools import groupby
 from pathlib import Path
 from typing import IO, Annotated, Literal
 from urllib.parse import quote, unquote, urlencode, urlsplit
 
+import httpx
 import uvicorn
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi import Path as PathParam
@@ -19,18 +21,32 @@ from fastapi.templating import Jinja2Templates
 from pydantic import StringConstraints
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from bellhaven import view
-from bellhaven.apply import NotWaiting, approve, reject
-from bellhaven.config import settings
+from bellhaven import lock, view
+from bellhaven.apply import (
+    NotAllowed,
+    NotWaiting,
+    approve,
+    choose,
+    defer,
+    reject,
+    why_not,
+)
+from bellhaven.config import Limits, limits, settings
 from bellhaven.crm import CRM
-from bellhaven.store import DAILY_RUN, RESTART, Changed, Row, Store
+from bellhaven.match import Choice
+from bellhaven.report import CATEGORIES, KINDS, share, summarize
+from bellhaven.run import PROBLEMS, refresh, run
+from bellhaven.store import DAILY_RUN, OPEN, RESTART, RETRYABLE, Changed, Row, Store
 
 log = logging.getLogger("bellhaven")
 HERE = Path(__file__).parent
-Status = Literal["pending", "failed", "approved", "rejected", "superseded"]
-Notice = Literal["", "again", "changed", "reopened", "need_name", "bad_name", "name_changed"]
+Status = Literal["pending", "partial", "failed", "deferred", "approved", "rejected", "answered", "superseded"]
+Kind = Literal["", "question", "update", "address", "duplicate", "chow_create", "chow_link", "create", "review"]
+Notice = Literal[
+    "", "again", "changed", "reopened", "need_name", "bad_name", "name_changed",
+    "blocked", "need_reason", "need_confirm", "bad_choice", "compared", "not_compared",
+]  # fmt: skip
 Item = Annotated[str, StringConstraints(pattern=r"^\d{1,9}:[0-9a-f]+$")]  # an id and the version that was shown
-OPEN = ("pending", "failed")
 
 HEADERS = {
     "Content-Security-Policy": "default-src 'none'; style-src 'self'; script-src 'self'; font-src 'self'; "
@@ -47,14 +63,19 @@ class Place:
 
     status: str
     q: str
+    kind: str = ""
 
     def url(self, **extra) -> str:
-        query = {"status": self.status, "q": self.q, **extra}
+        query = {"status": self.status, "kind": self.kind, "q": self.q, **extra}
         return "/?" + urlencode({k: v for k, v in query.items() if v not in ("", None)})
 
 
-def _place(status: Annotated[Status, Form()] = "pending", q: Annotated[str, Form(max_length=200)] = "") -> Place:
-    return Place(status, q)
+def _place(
+    status: Annotated[Status, Form()] = "pending",
+    q: Annotated[str, Form(max_length=200)] = "",
+    kind: Annotated[Kind, Form()] = "",
+) -> Place:
+    return Place(status, q, kind)
 
 
 def _clean_name(raw: str) -> str:
@@ -106,24 +127,12 @@ def _same_origin(request: Request) -> bool:
     return urlsplit(request.headers.get("origin", "")).netloc == request.headers.get("host")
 
 
-def _sure(rows: list[Row]) -> list[Row]:
-    """Items that may be approved in bulk. Low-confidence ones need a person to look at each."""
-    return [r for r in rows if r.status in OPEN and r.proposal.confidence != "low"]
-
-
-def _unsure(rows: list[Row]) -> int:
-    return sum(r.status in OPEN and r.proposal.confidence == "low" for r in rows)
-
-
 def only_instance(db_path: str | Path) -> IO:
     """Hold a lock for as long as this page runs. A second copy would mistake a save in progress for a crash."""
-    lock = open(f"{db_path}.lock", "w")  # noqa: SIM115 - held until the program exits
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError as error:
-        lock.close()
-        raise SystemExit("The review page is already running. Use the one that is open.") from error
-    return lock
+    held = lock.hold(f"{db_path}.lock")
+    if not held:
+        raise SystemExit("The review page is already running. Use the one that is open.")
+    return held
 
 
 At = Annotated[Place, Depends(_place)]
@@ -131,12 +140,15 @@ Deciding = Annotated[Decider, Depends(_decider)]
 Reviewer = Annotated[str, Depends(_reviewer)]
 
 
-def create_app(store: Store, crm: CRM, crm_browser_url: str) -> FastAPI:
+def create_app(
+    store: Store, crm: CRM, crm_browser_url: str, site: httpx.Client | None = None, limit: Limits | None = None
+) -> FastAPI:
+    limit = limit or Limits()
     store.recover()
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.mount("/static", StaticFiles(directory=HERE / "static"))
     templates = Jinja2Templates(directory=HERE / "templates")
-    templates.env.globals.update(view=view)
+    templates.env.globals.update(view=view, share=share, CATEGORIES=CATEGORIES, KINDS=KINDS)
 
     @app.middleware("http")
     async def protect(request: Request, call_next):
@@ -150,15 +162,35 @@ def create_app(store: Store, crm: CRM, crm_browser_url: str) -> FastAPI:
 
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 
-    def visible(everything: list[Row], status: str, q: str) -> list[Row]:
+    def visible(everything: list[Row], place: Place) -> list[Row]:
         """A search looks at every status; otherwise only the chosen one is listed."""
-        return view.in_order([r for r in everything if (view.matches(r, q) if q else r.status == status)])
+        return view.in_order([
+            r for r in everything
+            if (view.matches(r, place.q) if place.q else r.status == place.status)
+            and (not place.kind or r.proposal.kind == place.kind)
+        ])  # fmt: skip
+
+    def routine(rows: list[Row]) -> list[Row]:
+        """Items that may be approved in bulk. Everything else needs a person to look at it on its own."""
+        return [r for r in rows if r.routine and not why_not(store, r, limit.max_evidence_hours)]
+
+    def catch_up() -> None:
+        """Read the CRM again, so that the queue and the totals show what a decision changed."""
+        held = lock.hold(f"{store.path}.run.lock")
+        if not held:
+            return  # a run is going on, and what it finds is newer
+        with held:
+            try:
+                refresh(crm, store)
+            except PROBLEMS:
+                log.warning("The decision was saved, but the CRM could not be read again afterwards.", exc_info=True)
 
     @app.get("/", response_class=HTMLResponse)
     def queue(
         request: Request,
         reviewer: Reviewer,
         status: Status = "pending",
+        kind: Kind = "",
         q: str = "",
         id: int | None = None,
         done: int | None = None,
@@ -168,22 +200,29 @@ def create_app(store: Store, crm: CRM, crm_browser_url: str) -> FastAPI:
         skipped: int = 0,
     ):
         q = q.strip()[:200]
+        place = Place(status, q, kind)
         everything = store.list()
-        rows = visible(everything, status, q)
+        rows = visible(everything, place)
         chosen = store.get(id) if id else None
+        row = chosen or (rows[0] if rows else None)
+        summary = summarize(store, limit.max_evidence_hours)
+        clean = summary.snapshot.plan["clean"] if summary.snapshot else []
+        waiting = [r for r in rows if r.status in OPEN]
         return templates.TemplateResponse(request, "queue.html", {
-            "place": Place(status, q),
+            "place": place,
+            "summary": summary,
             "reviewer": reviewer,
             "groups": [
-                {"kind": kind, "rows": members, "sure": _sure(members), "unsure": _unsure(members)}
-                for kind, found in groupby(rows, key=lambda r: r.proposal.kind)
-                for members in [list(found)]
+                {"kind": kind, "rows": list(found)} for kind, found in groupby(rows, key=lambda r: r.proposal.kind)
             ],
-            "sure": _sure(rows),
-            "unsure": _unsure(rows),
-            "correct": [a for a in store.already_right() if view.matches_account(a, q)] if q else [],
+            "sure": routine(rows),
+            "unsure": len(waiting) - len(routine(rows)),
+            "correct": [a for a in clean if view.matches_account(a, q)] if q else [],
             "counts": {s: sum(r.status == s for r in everything) for s in Status.__args__},
-            "row": chosen or (rows[0] if rows else None),
+            "row": row,
+            "stop": why_not(store, row, limit.max_evidence_hours) if row and row.status in OPEN else "",
+            "first": store.by_fingerprint(row.proposal.requires) if row and row.proposal.requires else None,
+            "can_compare": site is not None,
             "opened": chosen is not None,
             "done": store.get(done) if done else None,
             "notice": notice,
@@ -194,10 +233,10 @@ def create_app(store: Store, crm: CRM, crm_browser_url: str) -> FastAPI:
 
     def next_after(proposal_id: int, place: Place) -> int | None:
         """The next item that needs a decision, or the closest one before it."""
-        rows = visible(store.list(), place.status, place.q)
+        rows = visible(store.list(), place)
         position = next((i for i, r in enumerate(rows) if r.id == proposal_id), len(rows))
-        after = [r.id for r in rows[position + 1 :] if r.status in OPEN]
-        before = [r.id for r in rows[:position] if r.status in OPEN]
+        after = [r.id for r in rows[position + 1 :] if r.status in RETRYABLE]
+        before = [r.id for r in rows[:position] if r.status in RETRYABLE]
         return next(iter(after or before[-1:]), None)
 
     def decide(proposal_id: int, place: Place, decider: Decider, action: Callable[[], None]) -> RedirectResponse:
@@ -211,11 +250,19 @@ def create_app(store: Store, crm: CRM, crm_browser_url: str) -> FastAPI:
             action()
         except Changed:
             return RedirectResponse(place.url(id=proposal_id, notice="changed"), 303)
+        except NotAllowed as error:
+            return RedirectResponse(place.url(id=proposal_id, notice=error.code), 303)
         except NotWaiting:
             notice = "again"
         except Exception:
             # approve() has already recorded the failure, so show it in the queue instead of an error page.
             log.exception("Proposal %d failed", proposal_id)
+        if store.get(proposal_id).status in ("approved", "partial", "answered"):
+            catch_up()
+            if (row := store.get(proposal_id)).status == "answered":
+                # Go straight to what follows from the answer, the account to keep first.
+                same = [r for r in store.list("pending") if r.proposal.place.get("key") == row.proposal.place["key"]]
+                following = next((r.id for r in view.in_order(same)), following)
         return RedirectResponse(place.url(id=following, done=proposal_id, notice=notice), 303)
 
     @app.post("/proposals/approve-all")
@@ -228,25 +275,38 @@ def create_app(store: Store, crm: CRM, crm_browser_url: str) -> FastAPI:
             number, version = item.split(":")
             proposal_id = int(number)
             row = store.get(proposal_id)
-            if not row or not _sure([row]):
+            if not row or not routine([row]):
                 skipped += 1  # unknown, decided since the page was loaded, or needs a person
                 continue
             try:
-                approve(store, crm, proposal_id, decider.name, version)
-            except (NotWaiting, Changed):
+                approve(store, crm, proposal_id, decider.name, version, max_hours=limit.max_evidence_hours)
+            except (NotWaiting, NotAllowed, Changed):
                 skipped += 1
                 continue
             except Exception:
                 log.exception("Proposal %d failed", proposal_id)
             if store.get(proposal_id).status != "approved":
+                catch_up()
                 left = len(items) - position
                 return RedirectResponse(place.url(approved=approved, skipped=skipped, done=proposal_id, left=left), 303)
             approved += 1
+        if approved:
+            catch_up()
         return RedirectResponse(place.url(approved=approved, skipped=skipped), 303)
 
     @app.post("/proposals/{proposal_id}/approve")
-    def approve_route(proposal_id: int, place: At, decider: Deciding, version: Annotated[str, Form()] = ""):
-        return decide(proposal_id, place, decider, lambda: approve(store, crm, proposal_id, decider.name, version))
+    def approve_route(
+        proposal_id: int,
+        place: At,
+        decider: Deciding,
+        version: Annotated[str, Form()] = "",
+        confirmed: Annotated[bool, Form()] = False,
+    ):
+        action = partial(
+            approve, store, crm, proposal_id, decider.name, version,
+            confirmed=confirmed, max_hours=limit.max_evidence_hours,
+        )  # fmt: skip
+        return decide(proposal_id, place, decider, action)
 
     @app.post("/proposals/{proposal_id}/reject")
     def reject_route(
@@ -256,9 +316,30 @@ def create_app(store: Store, crm: CRM, crm_browser_url: str) -> FastAPI:
         version: Annotated[str, Form()] = "",
         reason: Annotated[str, Form(max_length=500)] = "",
     ):
-        return decide(
-            proposal_id, place, decider, lambda: reject(store, proposal_id, decider.name, reason.strip(), version)
-        )
+        return decide(proposal_id, place, decider, partial(reject, store, proposal_id, decider.name, reason, version))
+
+    @app.post("/proposals/{proposal_id}/defer")
+    def defer_route(
+        proposal_id: int,
+        place: At,
+        decider: Deciding,
+        version: Annotated[str, Form()] = "",
+        reason: Annotated[str, Form(max_length=500)] = "",
+    ):
+        return decide(proposal_id, place, decider, partial(defer, store, proposal_id, decider.name, reason, version))
+
+    @app.post("/proposals/{proposal_id}/choose")
+    def choose_route(
+        proposal_id: int,
+        place: At,
+        decider: Deciding,
+        version: Annotated[str, Form()] = "",
+        account: Annotated[str, Form(max_length=40)] = "?",  # "" is an answer, "none of these", so it can't mean blank
+        separate: Annotated[list[str] | None, Form()] = None,
+        reason: Annotated[str, Form(max_length=500)] = "",
+    ):
+        choice = Choice(account_id=account, separate=sorted(set(separate or [])), by=decider.name, reason=reason)
+        return decide(proposal_id, place, decider, partial(choose, store, proposal_id, choice, version))
 
     @app.post("/proposals/{proposal_id}/reopen")
     def reopen_route(proposal_id: int, place: At, decider: Deciding):
@@ -266,8 +347,36 @@ def create_app(store: Store, crm: CRM, crm_browser_url: str) -> FastAPI:
             raise HTTPException(404)
         if decider.problem:
             return RedirectResponse(place.url(id=proposal_id, notice=decider.problem), 303)
+        answered = store.get(proposal_id).status == "answered"
         notice = "reopened" if store.reopen(proposal_id, decider.name) else "again"
+        if answered and notice == "reopened":
+            catch_up()
         return RedirectResponse(place.url(id=proposal_id, done=proposal_id, notice=notice), 303)
+
+    @app.post("/compare")
+    def compare_route(place: At, reviewer: Reviewer):
+        """The daily comparison, now. It only reads the website and the CRM."""
+        if site is None:
+            raise HTTPException(404)
+        held = lock.hold(f"{store.path}.run.lock")
+        if not held:
+            return RedirectResponse(place.url(notice="not_compared"), 303)
+        with held:
+            try:
+                run(site, crm, store, limit.max_drop_percent, reviewer or DAILY_RUN)
+            except PROBLEMS:
+                return RedirectResponse(place.url(notice="not_compared"), 303)
+        return RedirectResponse(place.url(notice="compared"), 303)
+
+    @app.get("/results", response_class=HTMLResponse)
+    def results(request: Request, reviewer: Reviewer):
+        return templates.TemplateResponse(request, "results.html", {
+            "reviewer": reviewer,
+            "s": summarize(store, limit.max_evidence_hours),
+            "items": view.by_facility(store.list()),
+            "can_compare": site is not None,
+            "page": "results",
+        })  # fmt: skip
 
     @app.post("/reviewer")
     def set_reviewer(name: Annotated[str, Form()], place: At, id: Annotated[int | None, Form()] = None):
@@ -293,6 +402,7 @@ def create_app(store: Store, crm: CRM, crm_browser_url: str) -> FastAPI:
             and (not until or view.local(e.at).date() <= until)
         ]  # fmt: skip
         return templates.TemplateResponse(request, "log.html", {
+            "page": "log",
             "reviewer": reviewer,
             "days": [(day, list(found)) for day, found in groupby(wanted, key=lambda e: view.local(e.at).date())],
             "people": sorted({e.actor for e in entries}),
@@ -311,10 +421,12 @@ def create_app(store: Store, crm: CRM, crm_browser_url: str) -> FastAPI:
 
 def main() -> None:
     site_url, token, db_path = settings()
-    lock = only_instance(db_path)
-    app = create_app(Store(db_path), CRM(site_url, token), f"{site_url}/crm/{token}/accounts")
-    uvicorn.run(app, host="127.0.0.1", port=8000, access_log=False)
-    lock.close()
+    limit = limits()
+    os.umask(0o077)  # the database and its log are nobody else's business
+    with only_instance(db_path), httpx.Client(base_url=site_url, timeout=30) as site:
+        app = create_app(Store(db_path), CRM(site_url, token), f"{site_url}/crm/{token}/accounts", site, limit)
+        print("Review page: http://127.0.0.1:8000  (Ctrl+C to stop)")
+        uvicorn.run(app, host="127.0.0.1", port=8000, access_log=False)
 
 
 if __name__ == "__main__":

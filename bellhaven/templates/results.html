@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+{% block title %}Results{% endblock %}
+{% block body_class %}logbook results{% endblock %}
+
+{% macro item(name, key) %}{% set r = items.get(key) %}{% if r %}<a href="/?status={{ r.status }}&amp;id={{ r.id }}">{{ name }}</a>{% else %}{{ name }}{% endif %}{% endmacro %}
+{% macro found(title, list, open=False) %}
+{% if list %}<details {% if open %}open{% endif %}><summary>{{ title }} <b>{{ list | length }}</b></summary><ul>{% for text in list %}<li>{{ text }}</li>{% endfor %}</ul></details>{% endif %}
+{% endmacro %}
+
+{% block content %}
+<main id="main">
+  {% if s.late %}<p class="warning"><mark>Check</mark> {{ s.late }}</p>{% endif %}
+  {% if not s.snapshot %}
+  <p class="empty">There are no results yet. They appear after the first comparison.</p>
+  {% else %}
+  {% set site = s.snapshot.site %}{% set report = s.report %}{% set n = s.facilities %}
+
+  <section class="part" aria-labelledby="r-check">
+    <h2 id="r-check">Is it finished?</h2>
+    <div>
+      <p class="answer">{{ "Every item is decided." if report.workflow == "COMPLETE" else "Not yet." }}
+        {% if report.quality == "CLEAN" %}The CRM matches the website.
+        {% elif report.quality == "WITH EXCEPTIONS" %}The CRM matches the website, except where a reviewer chose to leave it.
+        {% else %}The CRM does not match the website.{% endif %}</p>
+      <p><b>{{ report.verified | length }} of {{ n }}</b> communities ({{ share(report.verified | length, n) }}) have one correct, active account under Bellhaven.</p>
+      {{ found("Wrong, and nobody has accepted it", report.of("open") | map(attribute="text") | list, True) }}
+      {{ found("Wrong, with a proposal waiting", report.of("waiting") | map(attribute="text") | list) }}
+      {{ found("Left that way by a reviewer", report.of("accepted") | map(attribute="text") | list, True) }}
+      {{ found("Decided, but the evidence has changed since", report.reconsider, True) }}
+      {{ found("Different, but nothing to fix", report.info) }}
+      <p class="aside">Workflow {{ report.workflow }}, data quality {{ report.quality }}. Website read {{ view.when(s.snapshot.site_at) }}, CRM read {{ view.when(s.snapshot.crm_at) }}.</p>
+    </div>
+  </section>
+
+  <section class="part" aria-labelledby="r-site">
+    <h2 id="r-site">The {{ n }} communities</h2>
+    <div>
+      <p>{% if site.operator_stated is not none %}The website says it has {{ site.operator_stated }}, and {{ n }} were found{% else %}The website states no total. {{ n }} were found{% endif %}: {{ site.directory_count }} in the directory and {{ site.supplemental | length }} only on other pages.</p>
+      {% for text in site.problems %}<p class="warning"><mark>Incomplete</mark> {{ text }}</p>{% endfor %}
+      {% for text in site.notes %}<p class="aside">{{ text }}</p>{% endfor %}
+      <p class="aside">Each community is counted once, by what its main account needs. The last column is the first run saved in full, on {{ view.day(view.local(s.first.site_at).date()) }}.</p>
+      <table class="figures">
+        <thead><tr><th scope="col">Main account</th><th scope="col">Now</th><th scope="col">Share</th><th scope="col">First run</th></tr></thead>
+        {% for key, label in CATEGORIES.items() %}
+        {% set names = s.snapshot.plan.facilities | selectattr("category", "equalto", key) | list %}
+        <tbody id="{{ key | replace(' ', '-') }}">
+          <tr><th scope="row">{{ label[0] | upper }}{{ label[1:] }}</th><td>{{ s.categories[key] }}</td><td>{{ share(s.categories[key], n) }}</td><td>{{ s.categories_first[key] }}</td></tr>
+          {% if names %}<tr class="names"><td colspan="4"><details {% if key != "correct" %}open{% endif %}><summary>Which ones</summary><ul>{% for f in names %}<li>{{ item(f.name, f.key) }}</li>{% endfor %}</ul></details></td></tr>{% endif %}
+        </tbody>
+        {% endfor %}
+        <tfoot><tr><th scope="row">Total</th><td>{{ s.categories.values() | sum }}</td><td>{{ share(s.categories.values() | sum, n) }}</td><td>{{ s.categories_first.values() | sum }}</td></tr></tfoot>
+      </table>
+      {% set c = s.snapshot.plan.changes %}
+      {% if c.first %}<p>This is the first reading, so there is nothing to compare it with yet.</p>
+      {% else %}<p>Since the last complete reading: {{ c.new | length }} new, {{ c.back | length }} back, {{ c.changed | length }} changed, {{ c.unchanged | length }} unchanged, {{ c.missing | length }} gone.</p>{% endif %}
+      {{ found("Back on the website", c.back) }}{{ found("Changed on the website", c.changed) }}{{ found("Gone from the website", c.missing) }}
+      {{ found("Added to the CRM by someone else", c.accounts_added) }}
+    </div>
+  </section>
+
+  <section class="part" aria-labelledby="r-work">
+    <h2 id="r-work">Proposals and decisions</h2>
+    <div>
+      <p class="aside">One community can need several proposals, so these add up to more than the communities above.</p>
+      <div class="scroll" tabindex="0" role="region" aria-label="Proposals by kind and decision">
+      <table class="figures wide">
+        <thead><tr><th scope="col">Kind</th><th scope="col">Waiting</th><th scope="col">Approved</th><th scope="col">Rejected</th><th scope="col">Deferred</th><th scope="col">Answered</th><th scope="col">Half saved</th></tr></thead>
+        <tbody>
+          {% for kind, label in KINDS.items() %}
+          <tr><th scope="row">{{ label }}</th>
+            {% for decision, status in [("waiting", "pending"), ("approved", "approved"), ("rejected", "rejected"), ("deferred", "deferred"), ("answered", "answered"), ("partial", "partial")] %}
+            {% set count = s.operations[kind][decision] %}<td>{% if count %}<a href="/?status={{ status }}&amp;kind={{ kind }}">{{ count }}<span class="hidden"> {{ decision }}, {{ label }}</span></a>{% else %}0{% endif %}</td>{% endfor %}</tr>
+          {% endfor %}
+        </tbody>
+        <tfoot><tr><th scope="row">Total</th>{% for d in ("waiting", "approved", "rejected", "deferred", "answered", "partial") %}<td>{{ s.total(d) }}</td>{% endfor %}</tr></tfoot>
+      </table>
+      </div>
+      {% set failed = s.operations.values() | sum(attribute="failed") %}{% if failed %}<p><mark>{{ failed }} failed</mark> <a href="/?status=failed">Open them</a></p>{% endif %}
+    </div>
+  </section>
+
+  <section class="part" aria-labelledby="r-money">
+    <h2 id="r-money">Protected by the billing SOP</h2>
+    <div>
+      {% if s.protected %}
+      <p><b>{{ s.unpaid }}</b> is unpaid on {{ s.protected | length }} {{ "account" if s.protected | length == 1 else "accounts" }} that must not move. If this goes down, someone paid or billing changed it. This tool never writes amounts.</p>
+      <div class="scroll" tabindex="0" role="region" aria-label="Protected accounts">
+      <table class="figures wide">
+        <thead><tr><th scope="col">Account</th><th scope="col">Revenue</th><th scope="col">Unpaid</th><th scope="col">When proposed</th><th scope="col">Current account</th></tr></thead>
+        <tbody>{% for p in s.protected %}<tr><th scope="row"><a href="/crm/{{ p.account_id }}" target="_blank" rel="noreferrer">{{ p.name }}</a></th><td>{{ view.money(p.revenue) }}</td><td>{{ view.money(p.unpaid) }}</td><td>{{ view.money(p.then) }}</td><td>{% if p.linked %}<a href="/crm/{{ p.linked }}" target="_blank" rel="noreferrer">{{ p.linked }}</a>{% else %}Not linked yet{% endif %}</td></tr>{% endfor %}</tbody>
+      </table>
+      </div>
+      {% else %}<p>No account that needs to move has both revenue and unpaid bills.</p>{% endif %}
+    </div>
+  </section>
+
+  <section class="part" aria-labelledby="r-people">
+    <h2 id="r-people">Contacts to move</h2>
+    <div>
+      {% if s.contacts %}
+      <p>These people are active on an account that was closed as a duplicate, and the kept account doesn't have them. Move them in the CRM. This tool can't.</p>
+      <ul>{% for c in s.contacts %}<li><b>{{ c.name }}</b>, {{ c.title or "no title" }}: from <a href="/crm/{{ c['from'].account_id }}" target="_blank" rel="noreferrer">{{ c["from"].name }}</a> to <a href="/crm/{{ c.to.account_id }}" target="_blank" rel="noreferrer">{{ c.to.name }}</a></li>{% endfor %}</ul>
+      {% else %}<p>Nobody has been left on a closed account.</p>{% endif %}
+    </div>
+  </section>
+  {% endif %}
+</main>
+{% endblock %}

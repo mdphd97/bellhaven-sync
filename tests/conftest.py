@@ -4,11 +4,20 @@ from pathlib import Path
 import httpx
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def no_waiting(monkeypatch):
+    """Retries pause for a moment. Tests only need to know for how long."""
+    waited = []
+    monkeypatch.setattr("bellhaven.net.time.sleep", waited.append)
+    return waited
+
+
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
 def load(name):
-    return json.loads((FIXTURES / f"{name}.json").read_text())
+    return json.loads((FIXTURES / f"{name}.json").read_text(encoding="utf-8"))
 
 
 @pytest.fixture
@@ -41,10 +50,15 @@ def site():
 
 
 @pytest.fixture
-def locations(site, pages):
-    from bellhaven.scrape import fetch_locations
+def reading(site, pages):
+    from bellhaven.scrape import fetch_site
 
-    return fetch_locations(site(pages))
+    return fetch_site(site(pages))
+
+
+@pytest.fixture
+def locations(reading):
+    return reading.locations
 
 
 class FakeCRM:
@@ -60,7 +74,7 @@ class FakeCRM:
         return [dict(a) for a in self.rows.values()]
 
     def contacts(self):
-        return self.people
+        return list(self.people)
 
     def get(self, account_id):
         from bellhaven.crm import CRMError
@@ -70,11 +84,11 @@ class FakeCRM:
         return dict(self.rows[account_id])
 
     def update(self, account_id, fields):
-        from bellhaven.crm import CRMError
+        from bellhaven.crm import Unconfirmed
 
         if self.fail_next_update:
             self.fail_next_update = False
-            raise CRMError("Could not reach the CRM (ConnectError)")
+            raise Unconfirmed("Could not reach the CRM (ConnectError)")
         self.writes.append(("update", account_id, fields))
         self._save(account_id, fields)
         return self.get(account_id)

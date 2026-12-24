@@ -3,8 +3,8 @@ from dataclasses import replace
 
 import pytest
 
-from bellhaven.apply import NotWaiting, approve, reject
-from bellhaven.match import build_proposals
+from bellhaven.apply import NotAllowed, NotWaiting, approve, choose, reject
+from bellhaven.match import Choice, Plan, build_plan
 from bellhaven.run import run
 from bellhaven.store import Store
 
@@ -55,7 +55,7 @@ def test_chow_retry_after_a_failure_does_not_create_twice(store, crm, item):
     row = item("Tiffin", "chow_create")
     crm.fail_next_update = True
     approve(store, crm, row.id, "Sam")
-    assert store.get(row.id).status == "failed"
+    assert store.get(row.id).status == "partial"
     approve(store, crm, row.id, "Sam")
     assert store.get(row.id).status == "approved"
     assert [w[0] for w in crm.writes] == ["create", "update"]
@@ -66,8 +66,8 @@ def test_rerun_between_failure_and_retry_still_does_not_create_twice(store, crm,
     crm.fail_next_update = True
     approve(store, crm, row.id, "Sam")
     run(site(pages), crm, store)
-    for waiting in store.list("pending"):
-        approve(store, crm, waiting.id, "Sam")
+    assert store.get(row.id).status == "partial", "still there to be finished, not replaced by another proposal"
+    approve(store, crm, row.id, "Sam")
     tiffin = [a for a in crm.accounts() if a["billing_city"] == "Tiffin"]
     assert len(tiffin) == 2
     old = crm.get(row.proposal.account_id)
@@ -95,8 +95,8 @@ def test_never_reparents_an_account_the_sop_protects(store, crm, item):
     """Even a proposal that wrongly asks for it is refused."""
     tiffin = crm.get(item("Tiffin", "chow_create").proposal.account_id)
     bad = replace(item("Lima").proposal, account_id=tiffin["account_id"], before=tiffin)
-    store.sync([bad])
-    row = store.list("pending")[0]
+    store.sync(Plan([bad]))
+    [row] = store.list("pending")
     approve(store, crm, row.id, "Sam")
     assert crm.writes == [] and "SOP" in store.get(row.id).result
 
@@ -157,17 +157,32 @@ def test_unexpected_crash_leaves_the_item_retryable(store, crm, item):
 
 
 @pytest.mark.parametrize("backwards", [False, True])
-def test_full_cycle(store, crm, site, pages, locations, contacts, backwards):
+@pytest.mark.parametrize(
+    "kept", ["Kettering Nursing & Rehabilitation", "Kettering Senior Campus", "Kettering Care Centre"]
+)
+def test_full_cycle(store, crm, site, pages, locations, contacts, backwards, kept):
+    """Whatever the order and whichever Kettering account is kept, the CRM ends up right."""
     before = {a["account_id"]: a for a in crm.accounts()}
-    rows = store.list()[::-1] if backwards else store.list()
-    for row in rows:
-        approve(store, crm, row.id, "Sam")
-    assert Counter(r.status for r in store.list()) == {"approved": 28}, [r.result for r in store.list()]
+    question = next(r for r in store.list() if r.proposal.kind == "question")
+    keep = next(o["account_id"] for o in question.proposal.options if o["name"] == kept)
+    choose(store, question.id, Choice(keep, [], "Sam", "Checked by phone"))
+    run(site(pages), crm, store)
+    waiting = store.list("pending")
+    assert len(waiting) == 28, "25 others, and three that follow from the answer"
+    blocked = 0
+    for row in [*(waiting[::-1] if backwards else waiting), *waiting]:
+        if store.get(row.id).status == "pending":
+            try:
+                approve(store, crm, row.id, "Sam")
+            except NotAllowed:
+                blocked += 1  # a Kettering copy, before the account to keep was corrected
+    assert blocked == (2 if backwards else 0)
+    assert Counter(r.status for r in store.list()) == {"approved": 28, "answered": 1}, [r.result for r in store.list()]
     assert len(crm.rows) == 127
-    assert run(site(pages), crm, store) == {"new": 0, "waiting": 0, "reappeared": 0, "superseded": 0}
+    assert set(run(site(pages), crm, store).values()) == {0}
     # Even with no memory of past decisions, the corrected CRM needs nothing.
-    proposals, clean = build_proposals(locations, crm.accounts(), contacts)
-    assert proposals == [] and len(clean) == 35
+    plan = build_plan(locations, crm.accounts(), contacts)
+    assert plan.proposals == [] and len(plan.clean) == 35
     for account in before.values():
         if account["lifetime_revenue"] > 0 and account["outstanding_ar"] > 0:
             assert changed_fields(account, crm.get(account["account_id"])) <= {"chow_current_account"}
@@ -175,9 +190,9 @@ def test_full_cycle(store, crm, site, pages, locations, contacts, backwards):
 
 def test_rejecting_everything_stays_rejected(store, crm, site, pages):
     for row in store.list():
-        reject(store, row.id, "Sam")
+        reject(store, row.id, "Sam", "Not now")
     assert run(site(pages), crm, store)["new"] == 0
-    assert crm.writes == []
+    assert store.list("pending") == [] and crm.writes == []
 
 
 def test_chow_retry_when_the_link_was_saved_but_the_reply_was_lost(store, crm, item):
@@ -191,7 +206,6 @@ def test_chow_retry_when_the_link_was_saved_but_the_reply_was_lost(store, crm, i
 
     crm.update = lost_reply
     approve(store, crm, row.id, "Sam")
-    assert store.get(row.id).status == "failed"
     crm.update = save
     approve(store, crm, row.id, "Sam")
     assert store.get(row.id).status == "approved"

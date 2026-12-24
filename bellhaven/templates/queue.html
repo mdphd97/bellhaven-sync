@@ -4,20 +4,20 @@
 {% block skip_to %}{{ "main" if opened else "list" }}{% endblock %}
 {% block body_class %}desk{{ " opened" if opened }}{% endblock %}
 
-{% macro back() %}<input type="hidden" name="status" value="{{ place.status }}"><input type="hidden" name="q" value="{{ place.q }}">{% endmacro %}
+{% macro back() %}<input type="hidden" name="status" value="{{ place.status }}"><input type="hidden" name="kind" value="{{ place.kind }}"><input type="hidden" name="q" value="{{ place.q }}">{% endmacro %}
 
 {% macro me() %}<input type="hidden" name="acting_as" value="{{ reviewer }}">{% endmacro %}
 {% macro shown(row) %}{{ me() }}<input type="hidden" name="version" value="{{ row.version }}">{% endmacro %}
 
-{% macro approve_all(sure, unsure, what) %}
+{% macro approve_all(sure, unsure) %}
 {% if sure and reviewer %}
-{% set creates = sure | selectattr("proposal.create") | list | length %}
 <details class="approve-all">
-  <summary>Approve all {{ sure | length }}<span class="hidden"> {{ what }}</span></summary>
+  <summary>Approve {{ sure | length }} routine {{ "fix" if sure | length == 1 else "fixes" }}</summary>
   <form method="post" action="/proposals/approve-all">
-    <p>Saves {{ sure | length }} {{ "change" if sure | length == 1 else "changes" }} to the CRM, one at a time, and stops if one fails.
-      {% if creates %}<mark>{{ creates }} {{ "creates a new account, which" if creates == 1 else "create new accounts, which" }} cannot be deleted.</mark>{% endif %}
-      {% if unsure %}{{ unsure }} low-confidence {{ "item is" if unsure == 1 else "items are" }} left for you to decide one by one.{% endif %}</p>
+    <p>These only respell a name or fix a zip, with high confidence and nothing left to check:</p>
+    <ul>{% for r in sure %}<li>{{ view.facility(r.proposal) }}</li>{% endfor %}</ul>
+    <p>They are saved one at a time, and it stops if one fails.
+      {% if unsure %}<b>{{ unsure }} {{ "item is" if unsure == 1 else "items are" }} left out</b> for you to decide one by one.{% endif %}</p>
     {% for r in sure %}<input type="hidden" name="items" value="{{ r.id }}:{{ r.version }}">{% endfor %}{{ back() }}{{ me() }}
     <button type="submit" class="primary">Yes, approve {{ sure | length }}</button>
   </form>
@@ -25,25 +25,46 @@
 {% endif %}
 {% endmacro %}
 
+{% macro compare() %}
+<form method="post" action="/compare" class="compare">{{ back() }}<button type="submit" data-busy="Comparing…">Compare again now</button></form>
+{% endmacro %}
+
 {% block content %}
+{% set s = summary %}
+<section class="tally" aria-label="Results so far">
+  {% if s.late %}<p class="late" role="status"><mark>Check</mark> {{ s.late }}</p>{% endif %}
+  {% if s.snapshot %}
+  <div class="sum">
+    <p><b>{{ s.facilities }}</b> {{ "community" if s.facilities == 1 else "communities" }} on the website{% if not s.snapshot.site.complete %} <mark>Incomplete reading</mark>{% endif %}</p>
+    <ul>
+      {% for key, label in CATEGORIES.items() if s.categories[key] %}<li class="{{ key | replace(' ', '-') }}"><a href="/results#{{ key | replace(' ', '-') }}"><b>{{ s.categories[key] }}</b> {{ label }}</a></li>{% endfor %}
+    </ul>
+  </div>
+  <p class="also"><span><b>{{ s.snapshot.accounts | length }}</b> CRM accounts</span>
+    <span><b>{{ s.total("waiting") }}</b> proposals waiting</span>
+    <span><b>{{ s.unpaid }}</b> unpaid on <b>{{ s.protected | length }}</b> protected {{ "account" if s.protected | length == 1 else "accounts" }}</span>
+    <span>Compared {{ view.when(s.snapshot.crm_at) }}</span></p>
+  {% endif %}
+  {% if can_compare %}{{ compare() }}{% endif %}
+</section>
 <div class="queue" id="list">
   {% if place.q %}
   <p class="searched">Results for <b>{{ place.q }}</b> <a href="/">Clear search</a></p>
   {% else %}
   <nav class="statuses" aria-label="Status">
-    {% for key, count in counts.items() %}
+    {% for key, count in counts.items() if count or key in ("pending", "approved", "rejected") or key == place.status %}
     <a href="/?status={{ key }}" {% if key == place.status %}aria-current="page"{% endif %}>{{ view.STATUS_LABELS[key] }} <b>{{ count }}</b></a>
     {% endfor %}
   </nav>
   {% endif %}
+  {% if place.kind %}<p class="searched">Only <b>{{ view.GROUPS[place.kind] }}</b> <a href="/?status={{ place.status }}">Show all kinds</a></p>{% endif %}
 
-  {{ approve_all(sure, unsure, "results" if place.q else "waiting items") }}
+  {{ approve_all(sure, unsure) }}
 
   {% for group in groups %}
   <section aria-labelledby="g-{{ group.kind }}">
     <div class="group">
       <h2 id="g-{{ group.kind }}">{{ view.GROUPS[group.kind] }} <b>{{ group.rows | length }}</b></h2>
-      {% if groups | length > 1 %}{{ approve_all(group.sure, group.unsure, view.GROUPS[group.kind]) }}{% endif %}
     </div>
     <ul>
       {% for r in group.rows %}
@@ -51,7 +72,9 @@
         <span class="name">{{ view.facility(r.proposal) }}</span>
         <span class="about">{{ view.town(r.proposal) }}{% if view.gist(r.proposal) %} <i>{{ view.gist(r.proposal) }}</i>{% endif %}</span>
         {% if place.q %}<span class="about">{{ view.STATUS_LABELS[r.status] }}</span>{% endif %}
-        {% if r.proposal.confidence == "low" and r.status in ("pending", "failed") %}<mark>Low confidence</mark>{% endif %}
+        {% if r.drifted %}<mark>Undone in the CRM</mark>
+        {% elif r.new_evidence and r.status in ("rejected", "deferred") %}<mark>New evidence</mark>
+        {% elif r.proposal.kind != "question" and r.proposal.confidence == "low" and r.status in ("pending", "failed") %}<mark>Low confidence</mark>{% endif %}
       </a></li>
       {% endfor %}
     </ul>
@@ -83,17 +106,30 @@
   <p class="told bad" role="alert"><b>Nothing was changed.</b> This browser is now reviewing as {{ reviewer }}. If that is you, decide again.</p>
   {% elif notice == "changed" %}
   <p class="told bad" role="alert"><b>Nothing was changed.</b> This item changed while you had it open. Look at it again below, then decide.</p>
+  {% elif notice == "need_reason" %}
+  <p class="told bad" role="alert"><b>Nothing was changed.</b> Say why in a few words, then decide again. The next person to look at this will need it.</p>
+  {% elif notice == "need_confirm" %}
+  <p class="told bad" role="alert"><b>Nothing was changed.</b> Tick the box above the Approve button to confirm that first.</p>
+  {% elif notice == "bad_choice" %}
+  <p class="told bad" role="alert"><b>Nothing was changed.</b> Choose one of the answers. The account you keep can't also be a separate facility.</p>
+  {% elif notice == "blocked" %}
+  <p class="told bad" role="alert"><b>Nothing was changed.</b> {{ stop or "This can't be approved right now." }}</p>
+  {% elif notice == "compared" %}
+  <p class="told" role="status"><b>Compared.</b> The list shows what the website and the CRM say now.</p>
+  {% elif notice == "not_compared" %}
+  <p class="told bad" role="alert"><b>Could not compare.</b> The list is unchanged. <a href="/log">The log</a> says why, unless another run was already going.</p>
   {% elif approved is not none %}
   <p class="told {{ 'bad' if done }}" role="{{ 'alert' if done else 'status' }}"><b>Approved {{ approved }}.</b>
     {% if skipped %}{{ skipped }} {{ "was" if skipped == 1 else "were" }} skipped because {{ "it" if skipped == 1 else "they" }} changed or no longer needed a decision.{% endif %}
     {% if done %}Stopped at {{ view.facility(done.proposal) }}: {{ done.result }} {{ left }} {{ "was" if left == 1 else "were" }} not tried.{% endif %}</p>
   {% elif done %}
-  <p class="told {{ 'bad' if done.status == 'failed' }}" role="{{ 'alert' if done.status == 'failed' else 'status' }}">
+  <p class="told {{ 'bad' if done.status in ('failed', 'partial') }}" role="{{ 'alert' if done.status in ('failed', 'partial') else 'status' }}">
     {% if notice == "again" %}<b>Nothing was changed.</b> {{ view.facility(done.proposal) }} {{ "was already decided" if done.status in ("approved", "rejected") else "is not waiting any more" if done.status == "superseded" else "is being saved right now" if done.status == "applying" else "is not a rejected item" }}{% if done.status != "applying" %}: {{ view.STATUS_LABELS[done.status] | lower }}{% endif %}.
     {% elif notice == "reopened" %}<b>{{ view.facility(done.proposal) }} is {{ "waiting again" if done.status == "pending" else "no longer needed" }}.</b>
     {% if done.status != "pending" %}The last daily run did not find this problem any more.{% endif %}
     {% else %}<b>{{ view.STATUS_LABELS[done.status] }}:</b> {{ view.facility(done.proposal) }}. {{ done.result }}
-    {% if done.status == "approved" and done.proposal.account_id %}<a href="/crm/{{ done.proposal.account_id }}" target="_blank" rel="noreferrer">See it in the CRM</a>{% endif %}
+    {% if done.created_id %}<a href="/crm/{{ done.created_id }}" target="_blank" rel="noreferrer">See the new account</a>{% endif %}
+    {% if done.status in ("approved", "partial") and done.proposal.account_id %}<a href="/crm/{{ done.proposal.account_id }}" target="_blank" rel="noreferrer">See the {{ "old account" if done.proposal.create else "account" }}</a>{% endif %}
     {% endif %}
   </p>
   {% endif %}
@@ -114,17 +150,56 @@
     <h2 id="title">{{ p.title }}</h2>
     <p class="reason">{{ p.reason }}</p>
     <p class="facts">
+      {% if p.kind != "question" %}
       {% if p.confidence == "low" %}<mark>Low confidence</mark>{% else %}<span>{{ p.confidence | capitalize }} confidence</span>{% endif %}
+      <span>{{ p.risk | capitalize }} risk if wrong</span>
+      {% endif %}
       {% if p.before %}
-      <span>Revenue <b>${{ "{:,}".format(p.before.lifetime_revenue) }}</b></span>
-      <span>Unpaid <b>${{ "{:,}".format(p.before.outstanding_ar) }}</b></span>
+      <span>Revenue <b>{{ view.money(p.before.lifetime_revenue) }}</b></span>
+      <span>Unpaid <b>{{ view.money(p.before.outstanding_ar) }}</b></span>
       {% endif %}
       {% if p.kind in ("chow_create", "chow_link") %}<mark>Billing SOP applies: the old account is kept</mark>
       {% elif "parent_id" in p.changes %}<span>Billing SOP checked, safe to move</span>{% endif %}
       {% if p.account_id %}<a href="/crm/{{ p.account_id }}" target="_blank" rel="noreferrer">Open {{ p.account_id }} in the CRM</a>{% endif %}
+      {% if p.target %}<a href="/crm/{{ p.target.account_id }}" target="_blank" rel="noreferrer">Open the {{ "kept" if p.kind == "duplicate" else "current" }} account</a>{% endif %}
+      {% if row.created_id %}<a href="/crm/{{ row.created_id }}" target="_blank" rel="noreferrer">Open the new account</a>{% endif %}
     </p>
-    {% for warning in p.warnings %}<p class="warning"><mark>Check</mark> {{ warning }}</p>{% endfor %}
+    {% if p.basis and p.kind != "question" %}<p class="aside">{{ p.basis }}</p>{% endif %}
+    {% if row.drifted %}<p class="warning"><mark>Undone</mark> This was approved and saved, but the CRM no longer has it. Someone may have changed it back.</p>{% endif %}
+    {% if row.new_evidence and row.status in ("rejected", "deferred") %}
+    <div class="warning"><p><mark>New evidence</mark> The facts have changed since this was {{ view.STATUS_LABELS[row.status] | lower }}. It stays that way unless you move it back to waiting.</p>
+      <ul>{% for text in row.new_evidence %}<li>{{ text }}</li>{% endfor %}</ul></div>
+    {% endif %}
+    {% if stop and p.kind != "question" %}<p class="warning"><mark>Can't be approved yet</mark> {{ stop }}{% if first and first.status not in ("approved", "superseded") %} <a href="/?status={{ first.status }}&amp;id={{ first.id }}">Open that one</a>{% endif %}</p>{% endif %}
+    {% for warning in p.warnings if not (stop and p.requires and "corrected first" in warning) %}<p class="warning"><mark>Check</mark> {{ warning }}</p>{% endfor %}
     {% if row.status in ("pending", "failed") and row.result %}<p class="warning"><mark>Last attempt failed</mark> {{ row.result }}</p>{% endif %}
+    {% if row.status == "partial" %}<p class="warning"><mark>Only partly saved</mark> {{ row.result }}</p>{% endif %}
+
+    {% if p.kind == "question" and p.options %}
+    {% set answering = reviewer and row.status in ("pending", "failed") %}
+    <div class="scroll" tabindex="0" role="region" aria-label="Accounts side by side">
+    <table class="sheet options">
+      <caption>{{ "The accounts side by side" if p.options | length > 1 else "The account in question" }}</caption>
+      <thead>
+        <tr><th scope="col"><span class="hidden">Field</span></th><th scope="col">{{ p.against }}</th>
+          {% for o in p.options %}<th scope="col"><b>{{ o.name }}</b><br><a href="/crm/{{ o.account_id }}" target="_blank" rel="noreferrer">{{ o.account_id }}</a></th>{% endfor %}</tr>
+      </thead>
+      <tbody>
+        {% if answering %}
+        <tr class="pick"><th scope="row">Your answer</th><td>{% if p.allow_none %}<label><input type="radio" form="answer" name="account" value="" required> {{ "None of these, flag it for review" if p.before else "None of these, create a new account" }}</label>{% endif %}</td>
+          {% for o in p.options %}<td>{% if o.pickable is not defined or o.pickable %}<label><input type="radio" form="answer" name="account" value="{{ o.account_id }}" required> {{ "Link to this account" if p.before else "Keep this account" }}</label>{% else %}<p>The billing SOP keeps this one with its old owner.</p>{% endif %}
+            {% if not p.before %}<label><input type="checkbox" form="answer" name="separate" value="{{ o.account_id }}"> It is a separate facility</label>{% endif %}</td>{% endfor %}</tr>
+        {% endif %}
+        {% for line in p.options[0].rows %}{% set n = loop.index0 %}
+        <tr><th scope="row">{{ line.field }}</th><td>{{ "" if line.other == "None" else line.other }}</td>
+          {% for o in p.options %}{% set cell = o.rows[n] %}<td>{{ "" if cell.crm == "None" else cell.crm }}{% if cell.agrees %} <small>Matches</small>{% elif cell.agrees is false %} <small class="off">Differs</small>{% endif %}</td>{% endfor %}</tr>
+        {% endfor %}
+        {% if answering and not p.before and p.options | length > 1 %}<tr class="pick"><th scope="row">Good to know</th><td colspan="{{ p.options | length + 1 }}">An account you neither keep nor mark as separate is treated as another record of this place. You approve closing it later.</td></tr>{% endif %}
+        {% if p.options[0].basis %}<tr><th scope="row">In short</th><td></td>{% for o in p.options %}<td>{{ o.basis }}</td>{% endfor %}</tr>{% endif %}
+      </tbody>
+    </table>
+    </div>
+    {% endif %}
 
     {% if rows %}
     <div class="scroll" tabindex="0" role="region" aria-label="Account record">
@@ -150,6 +225,11 @@
     {% if p.kind in ("chow_create", "chow_link") %}<p class="aside">Nothing else on the old account changes.</p>{% endif %}
     {% endif %}
 
+    {% if p.contacts %}
+    <h3 class="people">Active contacts on this account</h3>
+    <ul class="people">{% for c in p.contacts %}<li>{{ c.name }}, {{ c.title or "no title" }}. {% if c.on_kept %}Also on the other account.{% else %}<mark>Not on the other account</mark> Move them by hand. This tool can't.{% endif %}</li>{% endfor %}</ul>
+    {% endif %}
+
     {% if p.create %}
     <table class="sheet new">
       <caption>New account</caption>
@@ -159,8 +239,13 @@
     </table>
     {% endif %}
 
+    {% if p.context %}
+    <div class="published"><h3>Published by Bellhaven</h3>
+      {% for c in p.context %}<blockquote><p>{{ c.text }}</p><footer>{{ "Home page" if c.source == "/" else c.source[1:] | capitalize ~ " page" }}{% if c.period %}, {{ c.period }}{% endif %}. {{ c.scope }}</footer></blockquote>{% endfor %}</div>
+    {% endif %}
+
     <div class="decide">
-    {% if row.status in ("pending", "failed", "rejected") and not reviewer %}
+    {% if (row.status in ("pending", "failed", "partial", "rejected", "deferred", "answered") or row.drifted) and not reviewer %}
       <form method="post" action="/reviewer" class="ask">
         <label for="name">Your name</label>
         <input type="text" id="name" name="name" required maxlength="60" autocomplete="name" aria-describedby="name-help">
@@ -168,16 +253,33 @@
         <button type="submit" class="primary">Start reviewing</button>
         <p id="name-help">It is saved in the log with each decision you make.</p>
       </form>
+    {% elif row.status == "partial" %}
+      <form method="post" action="/proposals/{{ row.id }}/approve">{{ back() }}{{ shown(row) }}<button type="submit" class="primary" data-busy="Checking and saving…">Check and finish saving</button></form>
+      <p class="aside">It looks at the CRM first and saves only what is missing. It can't be rejected while it is half saved.</p>
+    {% elif row.status in ("pending", "failed") and p.kind == "question" and (p.options or p.allow_none) %}
+      <form method="post" action="/proposals/{{ row.id }}/choose" id="answer" class="reject answer">{{ back() }}{{ shown(row) }}
+        {% if p.allow_none and not p.options %}<label class="none"><input type="radio" name="account" value="" required> {{ "None of these. Flag it for review instead" if p.before else "None of these. Create a new account" }}</label>{% endif %}
+        <label for="reason">Why you chose that</label>
+        <input type="text" id="reason" name="reason" required minlength="3" maxlength="500" autocomplete="off">
+        <button type="submit" class="primary">Save answer</button>
+        <button type="submit" formaction="/proposals/{{ row.id }}/defer" formnovalidate>Decide later</button>
+        <button type="submit" formaction="/proposals/{{ row.id }}/reject" class="no">Leave as it is</button>
+      </form>
     {% elif row.status in ("pending", "failed") %}
-      <form method="post" action="/proposals/{{ row.id }}/approve">{{ back() }}{{ shown(row) }}<button type="submit" class="primary">Approve and save to CRM</button></form>
+      {% if p.kind != "question" %}
+      <form method="post" action="/proposals/{{ row.id }}/approve" class="yes">{{ back() }}{{ shown(row) }}
+        {% if p.confirm %}<label><input type="checkbox" name="confirmed" value="true" required> {{ p.confirm }}</label>{% endif %}
+        <button type="submit" class="primary" {% if stop %}disabled{% endif %}>Approve and save to CRM</button></form>
+      {% endif %}
       <form method="post" action="/proposals/{{ row.id }}/reject" class="reject">{{ back() }}{{ shown(row) }}
-        <label for="reason">Reason, if you reject it</label>
-        <input type="text" id="reason" name="reason" maxlength="500" autocomplete="off">
-        <button type="submit">Reject</button>
+        <label for="reason">Why, if you reject it</label>
+        <input type="text" id="reason" name="reason" required minlength="3" maxlength="500" autocomplete="off">
+        <button type="submit" class="no">Reject</button>
+        <button type="submit" formaction="/proposals/{{ row.id }}/defer" formnovalidate>Decide later</button>
       </form>
     {% else %}
-      <p><b>{{ view.STATUS_LABELS[row.status] }}</b>{% if row.decided_at %} on {{ view.local(row.decided_at).strftime("%-d %B %Y at %H:%M") }}{% endif %}.{% if row.result %} {{ row.result }}{% endif %}</p>
-      {% if row.status == "rejected" %}
+      <p><b>{{ view.STATUS_LABELS[row.status] }}</b>{% if row.decided_at %} on {{ view.when(row.decided_at) }}{% endif %}.{% if row.result %} {{ row.result }}{% endif %}</p>
+      {% if row.status in ("rejected", "deferred", "answered") or row.drifted %}
       <form method="post" action="/proposals/{{ row.id }}/reopen">{{ back() }}{{ me() }}<button type="submit">Move back to waiting</button></form>
       {% endif %}
     {% endif %}

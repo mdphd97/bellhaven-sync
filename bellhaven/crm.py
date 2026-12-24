@@ -2,11 +2,19 @@
 
 import httpx
 
+from bellhaven import net
+from bellhaven.identity import tidy
+
 PAGE_SIZE = 100
+MOST_PAGES = 1000
 
 
 class CRMError(Exception):
     pass
+
+
+class Unconfirmed(CRMError):
+    """A change was sent, and nobody knows whether it was saved."""
 
 
 class CRM:
@@ -20,18 +28,25 @@ class CRM:
         )
 
     def _call(self, method: str, path: str, **kwargs) -> dict:
+        reading = method == "GET"
+        unsure = "" if reading else " The change may have been saved; trying again checks first."
+        problem = CRMError if reading else Unconfirmed
         try:
-            response = self._http.request(method, path, **kwargs)
+            # Only reads are repeated automatically. A write that got no answer may still have been saved.
+            response = net.get(self._http, path, **kwargs) if reading else self._http.request(method, path, **kwargs)
         except httpx.HTTPError as error:
-            unsure = "" if method == "GET" else " The change may have been saved; trying again checks first."
-            raise CRMError(f"Could not reach the CRM ({type(error).__name__}).{unsure}") from error
+            raise problem(f"Could not reach the CRM ({type(error).__name__}).{unsure}") from error
         if response.is_error:
             detail = response.text.replace(self._token, "[token]")[:300]
-            raise CRMError(f"CRM refused {method} {path}: {response.status_code} {detail}")
+            message = f"CRM refused {method} {path}: {response.status_code} {detail}"
+            raise problem(message + unsure) if response.is_server_error else CRMError(message)
         try:
-            return response.json()
+            body = response.json()
         except ValueError as error:
-            raise CRMError(f"The CRM's reply to {method} {path} was not JSON") from error
+            raise problem(f"The CRM's reply to {method} {path} was not JSON.{unsure}") from error
+        if not isinstance(body, dict):
+            raise problem(f"The CRM's reply to {method} {path} was not a record.{unsure}")
+        return body
 
     def _all(self, path: str, id_field: str) -> list[dict]:
         rows: list[dict] = []
@@ -42,6 +57,8 @@ class CRM:
             if len(rows) >= body["total"] or not body["data"]:
                 break
             page += 1
+            if page > MOST_PAGES:
+                raise CRMError(f"The {path} list did not end after {MOST_PAGES} pages")
         if len(rows) != body["total"]:
             raise CRMError(f"Read {len(rows)} {path} but the CRM says there are {body['total']}")
         if len({row[id_field] for row in rows}) != len(rows):
@@ -49,13 +66,13 @@ class CRM:
         return rows
 
     def accounts(self) -> list[dict]:
-        return self._all("accounts", "account_id")
+        return [tidy(a) for a in self._all("accounts", "account_id")]
 
     def contacts(self) -> list[dict]:
         return self._all("contacts", "contact_id")
 
     def get(self, account_id: str) -> dict:
-        return self._call("GET", f"accounts/{account_id}")
+        return tidy(self._call("GET", f"accounts/{account_id}"))
 
     def update(self, account_id: str, fields: dict) -> dict:
         return self._call("PATCH", f"accounts/{account_id}", json=fields)

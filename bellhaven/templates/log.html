@@ -20,7 +20,7 @@
 
   {% for day, entries in days %}
   <section class="day" aria-labelledby="d{{ day }}">
-    <h2 id="d{{ day }}"><time datetime="{{ day }}">{{ day.strftime("%A") }} <br>{{ day.strftime("%-d %B %Y") }}</time></h2>
+    <h2 id="d{{ day }}"><time datetime="{{ day }}">{{ day.strftime("%A") }} <br>{{ view.day(day) }}</time></h2>
     <ol>
       {% for e in entries %}
       <li class="{{ e.action }}">
@@ -35,11 +35,15 @@
           {% endif %}
           <dl>{% for c in made %}<dt>{{ c.field }}</dt><dd>{{ correction(c.now, c.after, c.is_account) }}</dd>{% endfor %}</dl>
           {% if e.proposal.create %}</details>{% endif %}
-          {% if e.proposal.kind == "chow_create" %}<dl><dt>Current account on the old account</dt><dd>{{ correction("", e.account_id, True) }}</dd></dl>{% endif %}
+          {% if e.proposal.kind == "chow_create" and e.account_id %}<dl><dt>Current account on the old account</dt><dd>{{ correction("", e.account_id, True) }}</dd></dl>{% endif %}
           {% endif %}
-          {% if e.proposal and e.account_id %}
-          <p class="links"><a href="/crm/{{ e.account_id }}" target="_blank" rel="noreferrer">Open {{ e.account_id }} in the CRM</a>
+          {% if e.proposal %}
+          <p class="links">{% if e.account_id %}<a href="/crm/{{ e.account_id }}" target="_blank" rel="noreferrer">Open {{ e.account_id }} in the CRM</a>{% endif %}
           {% if e.proposal.account_id and e.proposal.account_id != e.account_id %}<a href="/crm/{{ e.proposal.account_id }}" target="_blank" rel="noreferrer">Open the old account</a>{% endif %}</p>
+          <details><summary>Evidence at the time</summary>
+            <p class="aside">{{ e.proposal.reason }} {{ e.proposal.basis }} {{ e.proposal.confidence | capitalize }} confidence, {{ e.proposal.risk }} risk. Version {{ e.version }}.</p>
+            <dl>{% for r in e.proposal.evidence %}<dt>{{ r.field }}</dt><dd>{{ e.proposal.against }}: {{ r.other }}{% if r.crm != "None" %}; CRM: {{ r.crm }}{% endif %}</dd>{% endfor %}</dl>
+          </details>
           {% endif %}
         </div>
       </li>

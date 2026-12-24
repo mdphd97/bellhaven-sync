@@ -17,11 +17,12 @@ def store(tmp_path):
     return Store(tmp_path / "test.db")
 
 
-def test_first_run_proposes_28_and_second_run_nothing(site, pages, accounts, contacts, store):
+def test_first_run_proposes_26_and_second_run_nothing(site, pages, accounts, contacts, store):
+    """It was 28 until the three accounts in Kettering became one question instead of three proposals."""
     crm = ReadOnlyCRM(accounts, contacts)
-    assert run(site(pages), crm, store)["new"] == 28
+    assert run(site(pages), crm, store)["new"] == 26
     assert run(site(pages), crm, store)["new"] == 0
-    assert len(store.list()) == 28
+    assert len(store.list()) == 26
 
 
 def test_a_broken_site_changes_nothing(site, pages, accounts, contacts, store):
@@ -30,4 +31,4 @@ def test_a_broken_site_changes_nothing(site, pages, accounts, contacts, store):
     del pages["/communities?page=2"]
     with pytest.raises(ScrapeError):
         run(site(pages), crm, store)
-    assert [r.status for r in store.list()] == ["pending"] * 28
+    assert [r.status for r in store.list()] == ["pending"] * 26

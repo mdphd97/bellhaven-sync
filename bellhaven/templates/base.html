@@ -27,7 +27,8 @@
   </search>
   <nav aria-label="Pages">
     <a href="/" {% if place %}aria-current="page"{% endif %}>Review</a>
-    <a href="/log" {% if not place %}aria-current="page"{% endif %}>Log</a>
+    <a href="/results" {% if page == "results" %}aria-current="page"{% endif %}>Results</a>
+    <a href="/log" {% if page == "log" %}aria-current="page"{% endif %}>Log</a>
   </nav>
   {% if reviewer %}
   <details class="who">

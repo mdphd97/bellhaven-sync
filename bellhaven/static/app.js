@@ -4,9 +4,9 @@ document.querySelector(".queue [aria-current='true']")?.scrollIntoView({ block: 
 // Stop a second click while the CRM is responding. The server also refuses a second decision.
 document.addEventListener("submit", (event) => {
   if (event.target.method !== "post") return;
-  const button = event.target.querySelector("button");
+  const button = event.submitter ?? event.target.querySelector("button");
   button.disabled = true;
-  button.textContent = "Saving…";
+  button.textContent = button.dataset.busy ?? "Saving…";
 });
 
 // Going back can restore the page with buttons still disabled, so load it fresh.

@@ -34,7 +34,12 @@ def test_sends_token_and_only_the_given_fields():
     seen = {}
 
     def handler(request):
-        seen.update(method=request.method, path=request.url.path, auth=request.headers["authorization"], body=json.loads(request.content))
+        seen.update(
+            method=request.method,
+            path=request.url.path,
+            auth=request.headers["authorization"],
+            body=json.loads(request.content),
+        )
         return httpx.Response(200, json={"account_id": "A1"})
 
     crm(handler).update("A1", {"billing_zip": "45662"})
